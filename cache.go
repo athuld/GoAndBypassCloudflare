@@ -1,0 +1,283 @@
+package goandbypasscloudflare
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// CacheEntry is the on-disk shape of a cached Cloudflare clearance.
+type CacheEntry struct {
+	Key       string            `json:"key"`
+	Cookies   map[string]string `json:"cookies"`
+	UserAgent string            `json:"user_agent"`
+	Timestamp string            `json:"timestamp"`
+	ExpiresAt string            `json:"expires_at"`
+	ExitIP    *string           `json:"exit_ip"`
+
+	created time.Time
+	expires time.Time
+}
+
+// IsExpired reports whether the entry has passed its expiry time.
+func (e *CacheEntry) IsExpired() bool {
+	return !time.Now().Before(e.expires)
+}
+
+// CacheStats summarises the cache for /cache/stats.
+type CacheStats struct {
+	CachedEntries  int      `json:"cached_entries"`
+	TotalHostnames int      `json:"total_hostnames"`
+	Hostnames      []string `json:"hostnames"`
+}
+
+// CookieCache is a thread-safe, optionally persisted cache of browser cookies.
+type CookieCache struct {
+	mu      sync.Mutex
+	entries map[string]*CacheEntry
+	file    string
+	enabled bool
+	ttl     time.Duration
+}
+
+// NewCookieCache creates a cache. When disabled it never touches the disk.
+func NewCookieCache(file string, enabled bool, ttl ...time.Duration) *CookieCache {
+	if file == "" {
+		file = DEFAULT_CACHE_FILE
+	}
+	d := 29 * time.Minute
+	if len(ttl) > 0 && ttl[0] > 0 {
+		d = ttl[0]
+	}
+	c := &CookieCache{entries: map[string]*CacheEntry{}, file: file, enabled: enabled, ttl: d}
+	if enabled {
+		c.load()
+	}
+	return c
+}
+
+func pyISOTime(t time.Time) string {
+	return t.Format("2006-01-02T15:04:05.999999")
+}
+
+func parseTime(s string) (time.Time, error) {
+	if t, err := time.ParseInLocation("2006-01-02T15:04:05.999999999", s, time.Local); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	return time.Parse("2006-01-02T15:04:05", s)
+}
+
+func (c *CookieCache) load() {
+	raw, err := os.ReadFile(c.file)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("cache: failed to load %s: %v", c.file, err)
+		}
+		return
+	}
+	var disk map[string]*CacheEntry
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		log.Printf("cache: invalid cache file %s: %v", c.file, err)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, e := range disk {
+		if e == nil {
+			continue
+		}
+		ts, err1 := parseTime(e.Timestamp)
+		exp, err2 := parseTime(e.ExpiresAt)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		e.created, e.expires = ts, exp
+		if e.Key == "" {
+			e.Key = k
+		}
+		c.entries[k] = e
+	}
+}
+
+func (c *CookieCache) saveLocked() {
+	if !c.enabled {
+		return
+	}
+	data, err := json.MarshalIndent(c.entries, "", "  ")
+	if err != nil {
+		log.Printf("cache: failed to encode cache: %v", err)
+		return
+	}
+	dir := filepath.Dir(c.file)
+	if abs, err := filepath.Abs(c.file); err == nil {
+		dir = filepath.Dir(abs)
+	}
+	tmp, err := os.CreateTemp(dir, ".cf_cache.*.tmp")
+	if err != nil {
+		log.Printf("cache: failed to save cache file: %v", err)
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		log.Printf("cache: failed to save cache file: %v", err)
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		log.Printf("cache: failed to save cache file: %v", err)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		log.Printf("cache: failed to save cache file: %v", err)
+		return
+	}
+	if err := os.Rename(tmpName, c.file); err != nil {
+		os.Remove(tmpName)
+		log.Printf("cache: failed to save cache file: %v", err)
+	}
+}
+
+// Enabled reports whether persistence is active.
+func (c *CookieCache) Enabled() bool { return c != nil && c.enabled }
+
+// Get returns a live entry, removing expired ones.
+func (c *CookieCache) Get(key string) *CacheEntry {
+	if c == nil || !c.enabled {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok {
+		return nil
+	}
+	if e.IsExpired() {
+		delete(c.entries, key)
+		c.saveLocked()
+		return nil
+	}
+	return e.clone()
+}
+
+func (e *CacheEntry) clone() *CacheEntry {
+	cp := *e
+	cp.Cookies = make(map[string]string, len(e.Cookies))
+	for k, v := range e.Cookies {
+		cp.Cookies[k] = v
+	}
+	if e.ExitIP != nil {
+		ip := *e.ExitIP
+		cp.ExitIP = &ip
+	}
+	return &cp
+}
+
+// Set stores cookies under key with the supplied TTL and optional exit IP.
+func (c *CookieCache) Set(key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string) {
+	if c == nil || !c.enabled {
+		return
+	}
+	if ttl <= 0 {
+		ttl = c.ttl
+	}
+	now := time.Now()
+	cp := make(map[string]string, len(cookies))
+	for k, v := range cookies {
+		cp[k] = v
+	}
+	e := &CacheEntry{Key: key, Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
+		Timestamp: pyISOTime(now), ExpiresAt: pyISOTime(now.Add(ttl)), created: now, expires: now.Add(ttl)}
+	c.mu.Lock()
+	c.entries[key] = e
+	c.saveLocked()
+	c.mu.Unlock()
+}
+
+// ClearExpired removes expired entries.
+func (c *CookieCache) ClearExpired() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for k, e := range c.entries {
+		if e.IsExpired() {
+			delete(c.entries, k)
+			changed = true
+		}
+	}
+	if changed {
+		c.saveLocked()
+	}
+}
+
+// Invalidate removes one entry.
+func (c *CookieCache) Invalidate(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.entries[key]; ok {
+		delete(c.entries, key)
+		c.saveLocked()
+	}
+}
+
+// ClearAll removes every entry, expired or not.
+func (c *CookieCache) ClearAll() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = map[string]*CacheEntry{}
+	c.saveLocked()
+}
+
+// Len returns the total number of stored entries, including expired ones.
+func (c *CookieCache) Len() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
+// Stats reports active entry count and the raw cache keys. It is safe on a nil cache.
+func (c *CookieCache) Stats() CacheStats {
+	if c == nil {
+		return CacheStats{Hostnames: []string{}}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := CacheStats{CachedEntries: 0, TotalHostnames: len(c.entries), Hostnames: make([]string, 0, len(c.entries))}
+	for k, e := range c.entries {
+		st.Hostnames = append(st.Hostnames, k)
+		if !e.IsExpired() {
+			st.CachedEntries++
+		}
+	}
+	return st
+}
+
+func md5Hex(s string) string {
+	h := md5.Sum([]byte(s))
+	return hex.EncodeToString(h[:])
+}

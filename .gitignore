@@ -1,0 +1,5 @@
+cf_cookie_cache.json
+.cf_cache.*.tmp
+/goandbypasscloudflare
+*.test
+.DS_Store

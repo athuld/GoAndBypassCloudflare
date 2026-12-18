@@ -1,0 +1,798 @@
+package goandbypasscloudflare
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+)
+
+const (
+	msgMissingURL     = "url parameter is required when x-hostname header is not present"
+	msgUnsafeURL      = "Invalid or unsafe URL - localhost and private IPs are not allowed"
+	msgInvalidProxy   = "Proxy must start with http://, https://, socks4://, or socks5://"
+	msgBypassFailed   = "Failed to bypass Cloudflare protection"
+	msgInternalError  = "Internal server error"
+	msgMirrorHostname = "x-hostname header is required for request mirroring"
+	msgMirrorUnsafe   = "Invalid or unsafe hostname - localhost and private IPs are not allowed"
+	msgMirrorProxy    = "x-proxy must start with http://, https://, socks4://, or socks5://"
+	msgTurnstileFail  = "Failed to solve Cloudflare Turnstile challenge"
+)
+
+// BypassService is the browser-backed backend used by the HTTP server.
+type BypassService interface {
+	GetOrGenerateCookies(ctx context.Context, rawURL, proxy string, bypassCache bool) (*BrowserData, error)
+	GetOrGenerateHTML(ctx context.Context, rawURL, proxy string, bypassCache bool) (*BrowserData, error)
+	FetchBytes(ctx context.Context, rawURL, proxy string, bypassCache bool) (*BrowserData, error)
+	GetTurnstileToken(ctx context.Context, req TurnstileRequest, timeout time.Duration) (*TurnstileToken, error)
+	PoolStats() PoolStats
+	CacheStats() CacheStats
+	ClearCache() int
+	CacheEnabled() bool
+	InvalidateCookies(rawURL, proxy string)
+	Cleanup()
+}
+
+// MirrorService is the request mirroring backend used by the HTTP server.
+type MirrorService interface {
+	MirrorRequest(ctx context.Context, input MirrorInput) (*MirrorResponse, error)
+	Cleanup()
+}
+
+// Server wraps the Fiber HTTP application and owns an optional browser pool.
+type Server struct {
+	cfg          Config
+	app          *fiber.App
+	bypasser     BypassService
+	mirror       MirrorService
+	ownsBypasser bool
+	logger       *log.Logger
+	openapi      []byte
+}
+
+// NewServer creates an HTTP server around the supplied backends.
+func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server {
+	s := &Server{
+		cfg:      cfg,
+		bypasser: bypasser,
+		mirror:   mirror,
+		logger:   log.Default(),
+	}
+	if cfg.AuthToken == "" {
+		cfg.AuthToken = ""
+	}
+	s.buildApp()
+	return s
+}
+
+// NewDefaultServer builds a server with a real browser pool and request mirror.
+func NewDefaultServer(cfg Config, opts ...PoolOption) (*Server, error) {
+	bypasser, err := NewCFBypasser(cfg, opts...)
+	if err != nil {
+		return nil, err
+	}
+	mirror := NewRequestMirror(cfg, bypasser)
+	bypasser.mirror = mirror
+	s := NewServer(cfg, bypasser, mirror)
+	s.ownsBypasser = true
+	return s, nil
+}
+
+// Handler returns the underlying Fiber app (useful for app.Test and custom listeners).
+func (s *Server) Handler() *fiber.App { return s.app }
+
+// Start launches the browser pool, serves HTTP on addr and shuts down when ctx is cancelled.
+func (s *Server) Start(ctx context.Context, addr string) error {
+	if s.ownsBypasser {
+		if starter, ok := s.bypasser.(interface{ Start(context.Context) error }); ok {
+			if err := starter.Start(ctx); err != nil {
+				s.cleanup()
+				return err
+			}
+		}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		s.cleanup()
+		return err
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- s.app.Listener(ln) }()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = s.app.ShutdownWithContext(shutdownCtx)
+		cancel()
+		s.cleanup()
+		return nil
+	case err := <-serveErr:
+		s.cleanup()
+		return err
+	}
+}
+
+func (s *Server) cleanup() {
+	if s.mirror != nil {
+		s.mirror.Cleanup()
+	}
+	if s.bypasser != nil && s.ownsBypasser {
+		s.bypasser.Cleanup()
+	}
+}
+
+// Start runs a complete GoAndBypassCloudflare HTTP server until ctx is cancelled.
+func Start(ctx context.Context, cfg Config, addr string) error {
+	server, err := NewDefaultServer(cfg)
+	if err != nil {
+		return err
+	}
+	return server.Start(ctx, addr)
+}
+
+func (s *Server) buildApp() {
+	s.app = fiber.New(fiber.Config{
+		DisableStartupMessage: true,
+		BodyLimit:             64 * 1024 * 1024,
+		ErrorHandler: func(c *fiber.Ctx, err error) error {
+			code := fiber.StatusInternalServerError
+			var fe *fiber.Error
+			if errors.As(err, &fe) {
+				code = fe.Code
+			}
+			return c.Status(code).JSON(fiber.Map{"detail": msgInternalError})
+		},
+	})
+	s.app.Use(s.middleware)
+	s.app.Get("/cookies", s.handleCookies)
+	s.app.Get("/html", s.handleHTML)
+	s.app.Get("/fetch", s.handleFetch)
+	s.app.Post("/cache/clear", s.handleCacheClear)
+	s.app.Get("/cache/stats", s.handleCacheStats)
+	s.app.Get("/browsers", s.handleBrowsers)
+	s.app.Get("/turnstile", s.handleTurnstileGet)
+	s.app.Post("/turnstile", s.handleTurnstilePost)
+	s.app.Get("/openapi.json", s.handleOpenAPI)
+	s.app.Get("/docs", s.handleDocs)
+	s.app.Get("/redoc", s.handleRedoc)
+	s.app.All("/*", s.handleMirror)
+	s.openapi = buildOpenAPI()
+}
+
+func (s *Server) middleware(c *fiber.Ctx) error {
+	origin := string(c.Request().Header.Peek("Origin"))
+	acrm := string(c.Request().Header.Peek("Access-Control-Request-Method"))
+	if c.Method() == http.MethodOptions && origin != "" && acrm != "" {
+		allowOrigin := "*"
+		if len(c.Request().Header.Peek("Cookie")) > 0 {
+			allowOrigin = origin
+		}
+		c.Set("Access-Control-Allow-Origin", allowOrigin)
+		c.Set("Access-Control-Allow-Credentials", "true")
+		c.Set("Vary", "Origin")
+		reqHeaders := string(c.Request().Header.Peek("Access-Control-Request-Headers"))
+		if reqHeaders == "" {
+			reqHeaders = "*"
+		}
+		c.Set("Access-Control-Allow-Methods", acrm)
+		c.Set("Access-Control-Allow-Headers", reqHeaders)
+		return c.Status(http.StatusOK).SendString("OK")
+	}
+	if origin != "" {
+		allowOrigin := "*"
+		if len(c.Request().Header.Peek("Cookie")) > 0 {
+			allowOrigin = origin
+		}
+		c.Set("Access-Control-Allow-Origin", allowOrigin)
+		c.Set("Access-Control-Allow-Credentials", "true")
+		c.Set("Vary", "Origin")
+	}
+	if s.cfg.AuthToken != "" {
+		given := string(c.Request().Header.Peek("x-auth-token"))
+		if !hmac.Equal([]byte(given), []byte(s.cfg.AuthToken)) {
+			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"detail": "Missing or invalid x-auth-token header"})
+		}
+	}
+	return c.Next()
+}
+
+func hasHeader(c *fiber.Ctx, name string) bool {
+	found := false
+	c.Request().Header.VisitAll(func(key, _ []byte) {
+		if strings.EqualFold(string(key), name) {
+			found = true
+		}
+	})
+	return found
+}
+
+func headerValue(c *fiber.Ctx, name string) string {
+	return string(c.Request().Header.Peek(name))
+}
+
+func detail(c *fiber.Ctx, status int, message string) error {
+	return c.Status(status).JSON(fiber.Map{"detail": message})
+}
+
+func validationError(c *fiber.Ctx, loc []any, msg, typ string) error {
+	return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
+		"detail": []fiber.Map{{
+			"loc":  loc,
+			"msg":  msg,
+			"type": typ,
+		}},
+	})
+}
+
+func parseRetries(raw string) (int, bool) {
+	if raw == "" {
+		return 5, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 10 {
+		return 0, false
+	}
+	return n, true
+}
+
+func parseBoolQuery(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return false, true
+	case "true", "1", "yes", "on":
+		return true, true
+	case "false", "0", "no", "off":
+		return false, true
+	}
+	return false, false
+}
+
+type commonQuery struct {
+	url         string
+	proxy       string
+	retries     int
+	bypassCache bool
+}
+
+func parseCommonQuery(c *fiber.Ctx) (commonQuery, bool) {
+	q := commonQuery{url: c.Query("url"), proxy: c.Query("proxy")}
+	retries, ok := parseRetries(c.Query("retries"))
+	if !ok {
+		_ = validationError(c, []any{"query", "retries"}, "Input should be a valid integer between 1 and 10", "value_error")
+		return q, false
+	}
+	bypass, ok := parseBoolQuery(c.Query("bypassCookieCache"))
+	if !ok {
+		_ = validationError(c, []any{"query", "bypassCookieCache"}, "Input should be a valid boolean", "bool_parsing")
+		return q, false
+	}
+	q.retries, q.bypassCache = retries, bypass
+	if !hasHeader(c, "x-hostname") {
+		if q.url == "" {
+			_ = detail(c, http.StatusBadRequest, msgMissingURL)
+			return q, false
+		}
+		if !IsSafeURL(q.url) {
+			_ = detail(c, http.StatusBadRequest, msgUnsafeURL)
+			return q, false
+		}
+		if q.proxy != "" && !validProxy(q.proxy) {
+			_ = detail(c, http.StatusBadRequest, msgInvalidProxy)
+			return q, false
+		}
+	}
+	return q, true
+}
+
+func (s *Server) handleCookies(c *fiber.Ctx) error {
+	q, ok := parseCommonQuery(c)
+	if !ok {
+		return nil
+	}
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	start := time.Now()
+	data, err := s.bypasser.GetOrGenerateCookies(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	if err != nil {
+		s.logger.Printf("goandbypasscloudflare: error getting cookies: %v", err)
+		return detail(c, http.StatusInternalServerError, msgInternalError)
+	}
+	if data == nil {
+		return detail(c, http.StatusInternalServerError, msgBypassFailed)
+	}
+	cookies := data.Cookies
+	if cookies == nil {
+		cookies = map[string]string{}
+	}
+	s.logger.Printf("goandbypasscloudflare: generated %d cookies in %dms", len(cookies), time.Since(start).Milliseconds())
+	return c.JSON(fiber.Map{"cookies": cookies, "user_agent": data.UserAgent})
+}
+
+func (s *Server) handleHTML(c *fiber.Ctx) error {
+	q, ok := parseCommonQuery(c)
+	if !ok {
+		return nil
+	}
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	start := time.Now()
+	data, err := s.bypasser.GetOrGenerateHTML(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	if err != nil {
+		s.logger.Printf("goandbypasscloudflare: error getting HTML: %v", err)
+		return detail(c, http.StatusInternalServerError, msgInternalError)
+	}
+	if data == nil {
+		return detail(c, http.StatusInternalServerError, msgBypassFailed)
+	}
+	elapsed := time.Since(start).Milliseconds()
+	c.Set("Content-Type", "text/html; charset=utf-8")
+	c.Set("x-cf-bypasser-cookies", strconv.Itoa(len(data.Cookies)))
+	c.Set("x-cf-bypasser-user-agent", data.UserAgent)
+	c.Set("x-cf-bypasser-final-url", data.URL)
+	c.Set("x-processing-time-ms", strconv.FormatInt(elapsed, 10))
+	return c.Status(http.StatusOK).SendString(data.HTML)
+}
+
+func httpContentType(ct string) string {
+	ct = strings.TrimSpace(ct)
+	if ct == "" {
+		return "application/octet-stream"
+	}
+	lower := strings.ToLower(ct)
+	if strings.HasPrefix(lower, "text/") && !strings.Contains(lower, "charset=") {
+		return ct + "; charset=utf-8"
+	}
+	return ct
+}
+
+func (s *Server) handleFetch(c *fiber.Ctx) error {
+	q, ok := parseCommonQuery(c)
+	if !ok {
+		return nil
+	}
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	start := time.Now()
+	data, err := s.bypasser.FetchBytes(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	if err != nil {
+		s.logger.Printf("goandbypasscloudflare: error fetching %s: %v", q.url, err)
+		return detail(c, http.StatusInternalServerError, msgInternalError)
+	}
+	if data == nil {
+		return detail(c, http.StatusInternalServerError, msgBypassFailed)
+	}
+	elapsed := time.Since(start).Milliseconds()
+	status := data.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	c.Set("Content-Type", httpContentType(data.ContentType))
+	c.Set("x-cf-bypasser-cookies", strconv.Itoa(len(data.Cookies)))
+	c.Set("x-cf-bypasser-user-agent", data.UserAgent)
+	c.Set("x-cf-bypasser-final-url", data.URL)
+	c.Set("x-processing-time-ms", strconv.FormatInt(elapsed, 10))
+	return c.Status(status).Send(data.Body)
+}
+
+func (s *Server) handleCacheClear(c *fiber.Ctx) error {
+	cleared := s.bypasser.ClearCache()
+	if s.mirror != nil {
+		s.mirror.Cleanup()
+	}
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": fmt.Sprintf("Cache cleared successfully - %d entries removed", cleared),
+	})
+}
+
+func (s *Server) handleCacheStats(c *fiber.Ctx) error {
+	return c.JSON(s.bypasser.CacheStats())
+}
+
+func (s *Server) handleBrowsers(c *fiber.Ctx) error {
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	return c.JSON(s.bypasser.PoolStats())
+}
+
+func (s *Server) handleTurnstileGet(c *fiber.Ctx) error {
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	urlParam := c.Query("url")
+	sitekey := c.Query("sitekey")
+	proxy := c.Query("proxy")
+	if urlParam == "" {
+		return detail(c, http.StatusBadRequest, "url parameter is required")
+	}
+	if strings.TrimSpace(sitekey) == "" {
+		return detail(c, http.StatusBadRequest, "sitekey parameter is required")
+	}
+	if !IsSafeURL(urlParam) {
+		return detail(c, http.StatusBadRequest, msgUnsafeURL)
+	}
+	if proxy != "" && !validProxy(proxy) {
+		return detail(c, http.StatusBadRequest, msgInvalidProxy)
+	}
+	req := TurnstileRequest{
+		URL:      urlParam,
+		SiteKey:  strings.TrimSpace(sitekey),
+		Action:   c.Query("action"),
+		CData:    c.Query("cdata"),
+		PageData: c.Query("pagedata"),
+		Proxy:    proxy,
+	}
+	return s.solveTurnstile(c, req)
+}
+
+type turnstilePayload struct {
+	URL      string
+	SiteKey  string
+	Action   string
+	CData    string
+	PageData string
+	Proxy    string
+}
+
+func decodeTurnstilePayload(body []byte) (turnstilePayload, []any, string) {
+	var out turnstilePayload
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
+		return out, []any{"body"}, "Input should be a valid dictionary or object"
+	}
+	readRequired := func(field string) (string, []any, string) {
+		val, exists := raw[field]
+		if !exists || bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
+			return "", []any{"body", field}, "Field required"
+		}
+		var str string
+		if err := json.Unmarshal(val, &str); err != nil {
+			return "", []any{"body", field}, "Input should be a valid string"
+		}
+		if strings.TrimSpace(str) == "" {
+			return "", []any{"body", field}, "Value error, " + field + " cannot be empty"
+		}
+		return strings.TrimSpace(str), nil, ""
+	}
+	readOptional := func(field string) (string, []any, string) {
+		val, exists := raw[field]
+		if !exists || bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
+			return "", nil, ""
+		}
+		var str string
+		if err := json.Unmarshal(val, &str); err != nil {
+			return "", []any{"body", field}, "Input should be a valid string"
+		}
+		return str, nil, ""
+	}
+	var loc []any
+	var msg string
+	if out.URL, loc, msg = readRequired("url"); loc != nil {
+		return out, loc, msg
+	}
+	if out.SiteKey, loc, msg = readRequired("sitekey"); loc != nil {
+		return out, loc, msg
+	}
+	if out.Action, loc, msg = readOptional("action"); loc != nil {
+		return out, loc, msg
+	}
+	if out.CData, loc, msg = readOptional("cdata"); loc != nil {
+		return out, loc, msg
+	}
+	if out.PageData, loc, msg = readOptional("pagedata"); loc != nil {
+		return out, loc, msg
+	}
+	if out.Proxy, loc, msg = readOptional("proxy"); loc != nil {
+		return out, loc, msg
+	}
+	if out.Proxy != "" && !validProxy(out.Proxy) {
+		return out, []any{"body", "proxy"}, "Value error, " + msgInvalidProxy
+	}
+	return out, nil, ""
+}
+
+func (s *Server) handleTurnstilePost(c *fiber.Ctx) error {
+	p, loc, msg := decodeTurnstilePayload(c.Body())
+	if loc != nil {
+		return validationError(c, loc, msg, "value_error")
+	}
+	if hasHeader(c, "x-hostname") {
+		return s.mirrorFromRoute(c)
+	}
+	req := TurnstileRequest{URL: p.URL, SiteKey: p.SiteKey, Action: p.Action, CData: p.CData, PageData: p.PageData, Proxy: p.Proxy}
+	if !IsSafeURL(req.URL) {
+		return detail(c, http.StatusBadRequest, msgUnsafeURL)
+	}
+	return s.solveTurnstile(c, req)
+}
+
+func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
+	data, err := s.bypasser.GetTurnstileToken(c.UserContext(), req, 0)
+	if err != nil {
+		s.logger.Printf("goandbypasscloudflare: error solving Turnstile: %v", err)
+		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
+	}
+	if data == nil || data.Token == "" {
+		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
+	}
+	return c.JSON(fiber.Map{
+		"token":        data.Token,
+		"user_agent":   data.UserAgent,
+		"elapsed_time": data.ElapsedTime,
+		"sitekey":      req.SiteKey,
+		"url":          req.URL,
+	})
+}
+
+func collectHeaders(c *fiber.Ctx) http.Header {
+	headers := make(http.Header)
+	c.Request().Header.VisitAll(func(key, value []byte) {
+		k := http.CanonicalHeaderKey(string(key))
+		headers[k] = append(headers[k], string(value))
+	})
+	return headers
+}
+
+func normalizeHostname(hostname string) string {
+	if !strings.Contains(hostname, "://") {
+		return hostname
+	}
+	if u, err := url.Parse(hostname); err == nil {
+		if u.Host != "" {
+			return u.Host
+		}
+		return strings.TrimPrefix(u.Path, "/")
+	}
+	return hostname
+}
+
+func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
+	path := c.Params("*")
+	if strings.HasPrefix(path, "cache/") {
+		return detail(c, http.StatusNotFound, "Not found")
+	}
+	hostname := headerValue(c, "x-hostname")
+	proxy := headerValue(c, "x-proxy")
+	bypassCache := false
+	switch strings.ToLower(headerValue(c, "x-bypass-cache")) {
+	case "true", "1", "yes", "on":
+		bypassCache = true
+	}
+	hostname = normalizeHostname(hostname)
+	if hostname == "" {
+		return detail(c, http.StatusBadRequest, msgMirrorHostname)
+	}
+	if !IsSafeURL("https://" + hostname) {
+		return detail(c, http.StatusBadRequest, msgMirrorUnsafe)
+	}
+	if proxy != "" && !validProxy(proxy) {
+		return detail(c, http.StatusBadRequest, msgMirrorProxy)
+	}
+	start := time.Now()
+	requestPath := "/"
+	if path != "" {
+		requestPath = "/" + path
+	}
+	query := string(c.Request().URI().QueryString())
+	body := c.Body()
+	input := MirrorInput{
+		Method:      c.Method(),
+		Hostname:    hostname,
+		Path:        requestPath,
+		QueryString: query,
+		Headers:     collectHeaders(c),
+		Proxy:       proxy,
+		BypassCache: bypassCache,
+		Body:        body,
+	}
+	resp, err := s.mirror.MirrorRequest(c.UserContext(), input)
+	if err != nil || resp == nil {
+		if err != nil {
+			s.logger.Printf("goandbypasscloudflare: error mirroring request: %v", err)
+		}
+		return detail(c, http.StatusInternalServerError, msgInternalError)
+	}
+	for key, values := range resp.Headers {
+		lower := strings.ToLower(key)
+		if lower == "content-length" {
+			continue
+		}
+		for i, value := range values {
+			if i == 0 {
+				c.Response().Header.Set(key, value)
+			} else {
+				c.Response().Header.Add(key, value)
+			}
+		}
+	}
+	if len(resp.Headers.Values("Content-Length")) > 0 {
+		c.Set("Content-Length", strconv.Itoa(len(resp.Body)))
+	}
+	c.Set("x-cf-bypasser-version", Version)
+	c.Set("x-processing-time-ms", strconv.FormatInt(time.Since(start).Milliseconds(), 10))
+	c.Set("x-cache-bypassed", strconv.FormatBool(bypassCache))
+	return c.Status(resp.StatusCode).Send(resp.Body)
+}
+
+func (s *Server) handleMirror(c *fiber.Ctx) error {
+	return s.mirrorFromRoute(c)
+}
+
+func (s *Server) handleOpenAPI(c *fiber.Ctx) error {
+	c.Set("Content-Type", "application/json")
+	return c.Status(http.StatusOK).Send(s.openapi)
+}
+
+const docsHTML = `<!DOCTYPE html>
+<html>
+<head>
+  <title>GoAndBypassCloudflare - Swagger UI</title>
+  <meta charset="utf-8"/>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"/>
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>
+window.onload = function() {
+  window.ui = SwaggerUIBundle({url: "/openapi.json", dom_id: "#swagger-ui"});
+};
+</script>
+</body>
+</html>`
+
+const redocHTML = `<!DOCTYPE html>
+<html>
+<head>
+  <title>GoAndBypassCloudflare - ReDoc</title>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+</head>
+<body>
+<redoc spec-url="/openapi.json"></redoc>
+<script src="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"></script>
+</body>
+</html>`
+
+func (s *Server) handleDocs(c *fiber.Ctx) error {
+	c.Set("Content-Type", "text/html; charset=utf-8")
+	return c.Status(http.StatusOK).SendString(docsHTML)
+}
+
+func (s *Server) handleRedoc(c *fiber.Ctx) error {
+	c.Set("Content-Type", "text/html; charset=utf-8")
+	return c.Status(http.StatusOK).SendString(redocHTML)
+}
+
+func queryParam(name, typ, description string, required bool, def any) fiber.Map {
+	schema := fiber.Map{"type": typ}
+	if def != nil {
+		schema["default"] = def
+	}
+	p := fiber.Map{"name": name, "in": "query", "required": required, "schema": schema}
+	if description != "" {
+		p["description"] = description
+	}
+	return p
+}
+
+func buildOpenAPI() []byte {
+	bodyRequest := fiber.Map{
+		"required": true,
+		"content":  fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"$ref": "#/components/schemas/TurnstileRequest"}}},
+	}
+	okJSON := fiber.Map{"200": fiber.Map{"description": "Successful Response", "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}}}
+	errResp := func(code string) fiber.Map { return fiber.Map{code: fiber.Map{"description": "Error"}} }
+	paths := fiber.Map{}
+	paths["/cookies"] = fiber.Map{"get": fiber.Map{
+		"summary": "Get cookies", "operationId": "get_cookies_cookies_get",
+		"parameters": []fiber.Map{
+			queryParam("url", "string", "Target URL to get cookies for", false, nil),
+			queryParam("retries", "integer", "Number of retry attempts", false, 5),
+			queryParam("proxy", "string", "Proxy URL (optional)", false, nil),
+			queryParam("bypassCookieCache", "boolean", "Force fresh cookie generation", false, false),
+		},
+		"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "500": errResp("500")["500"], "422": errResp("422")["422"]},
+	}}
+	paths["/html"] = fiber.Map{"get": fiber.Map{
+		"summary": "Get html", "operationId": "get_html_html_get",
+		"parameters": []fiber.Map{
+			queryParam("url", "string", "Target URL to get HTML content for", false, nil),
+			queryParam("retries", "integer", "Number of retry attempts", false, 5),
+			queryParam("proxy", "string", "Proxy URL (optional)", false, nil),
+			queryParam("bypassCookieCache", "boolean", "Force fresh cookie generation", false, false),
+		},
+		"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "500": errResp("500")["500"], "422": errResp("422")["422"]},
+	}}
+	paths["/fetch"] = fiber.Map{"get": fiber.Map{
+		"summary": "Fetch", "operationId": "fetch_fetch_get",
+		"parameters": []fiber.Map{
+			queryParam("url", "string", "URL of the resource (PDF, image, JSON...) to download", false, nil),
+			queryParam("proxy", "string", "Proxy URL (optional)", false, nil),
+			queryParam("bypassCookieCache", "boolean", "Force fresh cookie generation", false, false),
+		},
+		"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "500": errResp("500")["500"], "422": errResp("422")["422"]},
+	}}
+	paths["/turnstile"] = fiber.Map{
+		"get": fiber.Map{
+			"summary": "Generate a Turnstile clearance token via GET query parameters.", "operationId": "solve_turnstile_get_turnstile_get",
+			"parameters": []fiber.Map{
+				queryParam("url", "string", "Target webpage URL where Turnstile is verified", false, nil),
+				queryParam("sitekey", "string", "Cloudflare Turnstile sitekey", false, nil),
+				queryParam("action", "string", "Optional Turnstile action parameter", false, nil),
+				queryParam("cdata", "string", "Optional Turnstile cData parameter", false, nil),
+				queryParam("pagedata", "string", "Optional Turnstile chlPageData parameter", false, nil),
+				queryParam("proxy", "string", "Proxy URL (optional)", false, nil),
+			},
+			"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "500": errResp("500")["500"], "422": errResp("422")["422"]},
+		},
+		"post": fiber.Map{
+			"summary": "Generate a Turnstile clearance token by injecting a widget-only page into runtime browser.", "operationId": "solve_turnstile_post_turnstile_post",
+			"requestBody": bodyRequest,
+			"responses":   fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "500": errResp("500")["500"], "422": errResp("422")["422"]},
+		},
+	}
+	paths["/cache/clear"] = fiber.Map{"post": fiber.Map{
+		"summary": "Clear cache", "operationId": "clear_cache_cache_clear_post",
+		"responses": fiber.Map{"200": okJSON["200"], "500": errResp("500")["500"]},
+	}}
+	paths["/cache/stats"] = fiber.Map{"get": fiber.Map{
+		"summary": "Cache stats", "operationId": "cache_stats_cache_stats_get",
+		"responses": fiber.Map{"200": okJSON["200"], "500": errResp("500")["500"]},
+	}}
+	paths["/browsers"] = fiber.Map{"get": fiber.Map{
+		"summary": "Browsers", "operationId": "browsers_browsers_get",
+		"responses": fiber.Map{"200": okJSON["200"], "500": errResp("500")["500"]},
+	}}
+	catchAll := fiber.Map{}
+	for _, method := range []string{"get", "post", "put", "delete", "patch", "head", "options"} {
+		catchAll[method] = fiber.Map{
+			"summary": "Mirror request", "operationId": "mirror_request__path__" + method,
+			"parameters": []fiber.Map{{
+				"name": "path", "in": "path", "required": true,
+				"schema": fiber.Map{"type": "string", "title": "Path"},
+			}},
+			"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"], "404": errResp("404")["404"], "422": errResp("422")["422"]},
+		}
+	}
+	paths["/{path}"] = catchAll
+	spec := fiber.Map{
+		"openapi": "3.1.0",
+		"info": fiber.Map{
+			"title":       "GoAndBypassCloudflare",
+			"description": "Go browser-pool Cloudflare bypasser with request mirroring",
+			"version":     Version,
+		},
+		"paths": paths,
+		"components": fiber.Map{"schemas": fiber.Map{
+			"TurnstileRequest": fiber.Map{
+				"type":     "object",
+				"required": []string{"url", "sitekey"},
+				"properties": fiber.Map{
+					"url":      fiber.Map{"type": "string", "title": "Url"},
+					"sitekey":  fiber.Map{"type": "string", "title": "Sitekey"},
+					"action":   fiber.Map{"type": []string{"string", "null"}, "title": "Action"},
+					"cdata":    fiber.Map{"type": []string{"string", "null"}, "title": "Cdata"},
+					"pagedata": fiber.Map{"type": []string{"string", "null"}, "title": "Pagedata"},
+					"proxy":    fiber.Map{"type": []string{"string", "null"}, "title": "Proxy"},
+				},
+			},
+		}},
+	}
+	data, _ := json.Marshal(spec)
+	return data
+}

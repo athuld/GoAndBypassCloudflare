@@ -1,0 +1,10 @@
+services:
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    environment:
+      - CF_BROWSERS=1
+      - CF_TEST_LIVE=0
+    mem_limit: 4g
+    shm_size: 1g

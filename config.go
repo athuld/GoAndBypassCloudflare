@@ -1,0 +1,127 @@
+package goandbypasscloudflare
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const Version = "3.0.0"
+
+// Config controls the browser pool, cache, relay and mirror behaviour. Zero values
+// are not valid; start from DefaultConfig and override what you need.
+type Config struct {
+	CacheEnabled     bool
+	CacheFile        string
+	CookieTTL        time.Duration
+	IPCheckEnabled   bool
+	IPCheckURL       string
+	IPCheckTimeout   time.Duration
+	ChallengeTimeout time.Duration
+	ChallengePoll    time.Duration
+	TurnstileTimeout time.Duration
+	TurnstilePoll    time.Duration
+	ClickCooldown    time.Duration
+	HTMLSettlePoll   time.Duration
+	HTMLSettleRounds int
+	HTMLSettleMax    time.Duration
+	JobTimeout       time.Duration
+	BrowserCount     int
+	Headless         bool
+	BrowserPath      string
+	BrowserNoSandbox bool
+	BrowserMaxJobs   int
+	FetchMaxBytes    int64
+	MirrorMaxRetries int
+	MirrorRetryDelay time.Duration
+	MaxSessions      int
+	Locale           string
+	AuthToken        string
+	MirrorTimeout    time.Duration
+	DownloadTimeout  time.Duration
+}
+
+// DefaultConfig reads CF_* environment variables and applies defaults.
+func DefaultConfig() Config {
+	return Config{
+		CacheEnabled:     envBool("CF_CACHE_ENABLED", false),
+		CacheFile:        DEFAULT_CACHE_FILE,
+		CookieTTL:        time.Duration(envFloat("CF_COOKIE_TTL_MINUTES", 29) * float64(time.Minute)),
+		IPCheckEnabled:   envBool("CF_IP_CHECK_ENABLED", false),
+		IPCheckURL:       envStr("CF_IP_CHECK_URL", "https://api.ipify.org"),
+		IPCheckTimeout:   time.Duration(envFloat("CF_IP_CHECK_TIMEOUT", 10) * float64(time.Second)),
+		ChallengeTimeout: time.Duration(envFloat("CF_CHALLENGE_TIMEOUT", 30) * float64(time.Second)),
+		ChallengePoll:    time.Duration(envFloat("CHALLENGE_POLL_SECONDS", 0.25) * float64(time.Second)),
+		TurnstileTimeout: time.Duration(envFloat("CF_TURNSTILE_TIMEOUT", 30) * float64(time.Second)),
+		TurnstilePoll:    time.Duration(envFloat("CF_TURNSTILE_POLL", 0.2) * float64(time.Second)),
+		ClickCooldown:    time.Duration(CLICK_COOLDOWN_SECONDS * float64(time.Second)),
+		HTMLSettlePoll:   time.Duration(envFloat("CF_HTML_SETTLE_POLL", 0.5) * float64(time.Second)),
+		HTMLSettleRounds: envInt("CF_HTML_SETTLE_STABLE_ROUNDS", 2),
+		HTMLSettleMax:    time.Duration(envFloat("CF_HTML_SETTLE_MAX", 10) * float64(time.Second)),
+		JobTimeout:       time.Duration(envFloat("CF_JOB_TIMEOUT", 120) * float64(time.Second)),
+		BrowserCount:     envInt("CF_BROWSERS", 3),
+		Headless:         envBool("CF_HEADLESS", false),
+		BrowserPath:      envStr("CF_BROWSER_PATH", ""),
+		BrowserNoSandbox: envBool("CF_BROWSER_NO_SANDBOX", false),
+		BrowserMaxJobs:   envInt("CF_BROWSER_MAX_JOBS", 200),
+		FetchMaxBytes:    int64(envFloat("CF_FETCH_MAX_BYTES", 52428800)),
+		MirrorMaxRetries: envInt("CF_MIRROR_MAX_RETRIES", 2),
+		MirrorRetryDelay: time.Duration(envFloat("CF_MIRROR_RETRY_DELAY", 0.5) * float64(time.Second)),
+		MaxSessions:      envInt("CF_MAX_SESSIONS", 128),
+		Locale:           envStr("CF_LOCALE", "en-US"),
+		AuthToken:        os.Getenv("CF_AUTH_TOKEN"),
+		MirrorTimeout:    30 * time.Second,
+		DownloadTimeout:  60 * time.Second,
+	}
+}
+
+func envStr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return def
+	}
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+func envFloat(key string, def float64) float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func envInt(key string, def int) int {
+	v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+// AcceptLanguage builds the header value from a locale such as en-US.
+func AcceptLanguage(locale string) string {
+	if strings.Contains(locale, "-") {
+		return locale + "," + strings.SplitN(locale, "-", 2)[0] + ";q=0.9"
+	}
+	return locale
+}
+
+func chromeHeaders(locale string) [][2]string {
+	return [][2]string{
+		{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"},
+		{"Accept-Language", AcceptLanguage(locale)},
+		{"Accept-Encoding", "gzip, deflate, br, zstd"},
+		{"Connection", "keep-alive"},
+		{"Upgrade-Insecure-Requests", "1"},
+		{"Cache-Control", "max-age=0"},
+	}
+}

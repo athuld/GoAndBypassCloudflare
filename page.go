@@ -1,0 +1,627 @@
+package goandbypasscloudflare
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+type domNode struct {
+	NodeID          int        `json:"nodeId"`
+	BackendNodeID   int        `json:"backendNodeId"`
+	NodeType        int        `json:"nodeType"`
+	NodeName        string     `json:"nodeName"`
+	LocalName       string     `json:"localName"`
+	Attributes      []string   `json:"attributes"`
+	Children        []*domNode `json:"children"`
+	ShadowRoots     []*domNode `json:"shadowRoots"`
+	ShadowRootType  string     `json:"shadowRootType"`
+	ContentDocument *domNode   `json:"contentDocument"`
+	FrameID         string     `json:"frameId"`
+}
+
+func attrValue(n *domNode, name string) (string, bool) {
+	for i := 0; i+1 < len(n.Attributes); i += 2 {
+		if strings.EqualFold(n.Attributes[i], name) {
+			return n.Attributes[i+1], true
+		}
+	}
+	return "", false
+}
+
+type checkboxCandidate struct {
+	node      *domNode
+	sessionID string
+	checked   bool
+	disabled  bool
+}
+
+// Context is an isolated, disposable browser context with its own cookie jar.
+type Context struct {
+	browser *Browser
+	id      string
+	page    *Page
+	closed  sync.Once
+}
+
+// OpenContext creates a browser context and an attached page inside it.
+func OpenContext(b *Browser, proxyServer string) (*Context, error) {
+	return openContext(context.Background(), b, proxyServer)
+}
+
+func openContext(parent context.Context, b *Browser, proxyServer string) (*Context, error) {
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	params := map[string]any{"disposeOnDetach": true}
+	if proxyServer != "" {
+		params["proxyServer"] = proxyServer
+	}
+	var created struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := b.conn.CallCtx(ctx, "", "Target.createBrowserContext", params, &created); err != nil {
+		return nil, err
+	}
+	c := &Context{browser: b, id: created.BrowserContextID}
+	var target struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := b.conn.CallCtx(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": c.id}, &target); err != nil {
+		c.disposeBestEffort()
+		return nil, err
+	}
+	var attached struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := b.conn.CallCtx(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached); err != nil {
+		c.disposeBestEffort()
+		return nil, err
+	}
+	p := &Page{browser: b, ctx: c, sessionID: attached.SessionID, targetID: target.TargetID}
+	if err := p.init(ctx); err != nil {
+		b.MarkDirty()
+		c.disposeBestEffort()
+		return nil, err
+	}
+	c.page = p
+	return c, nil
+}
+
+func (c *Context) disposeBestEffort() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.browser.conn.CallCtx(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": c.id}, nil)
+}
+
+// ID returns the CDP browser context id.
+func (c *Context) ID() string { return c.id }
+
+// Page returns the page attached to this context.
+func (c *Context) Page() *Page { return c.page }
+
+// SetCookies installs cookies for the given URL inside this context.
+func (c *Context) SetCookies(cookies map[string]string, rawURL string) error {
+	if len(cookies) == 0 {
+		return nil
+	}
+	list := make([]map[string]any, 0, len(cookies))
+	for name, value := range cookies {
+		list = append(list, map[string]any{"name": name, "value": value, "url": rawURL})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return c.browser.conn.CallCtx(ctx, "", "Storage.setCookies", map[string]any{"cookies": list, "browserContextId": c.id}, nil)
+}
+
+// GetCookies returns all cookies in this context as a name->value map.
+func (c *Context) GetCookies() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var res struct {
+		Cookies []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"cookies"`
+	}
+	if err := c.browser.conn.CallCtx(ctx, "", "Storage.getCookies", map[string]any{"browserContextId": c.id}, &res); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(res.Cookies))
+	for _, ck := range res.Cookies {
+		out[ck.Name] = ck.Value
+	}
+	return out, nil
+}
+
+// Dispose clears cookies, destroys the context and verifies it is gone. Any
+// failure marks the underlying browser dirty so the pool replaces it.
+func (c *Context) Dispose() {
+	if c == nil {
+		return
+	}
+	c.closed.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn := c.browser.conn
+		clean := true
+		if err := conn.CallCtx(ctx, "", "Storage.clearCookies", map[string]any{"browserContextId": c.id}, nil); err != nil {
+			clean = false
+		}
+		if err := conn.CallCtx(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": c.id}, nil); err != nil {
+			clean = false
+		}
+		var res struct {
+			BrowserContextIDs []string `json:"browserContextIds"`
+		}
+		if err := conn.CallCtx(ctx, "", "Target.getBrowserContexts", nil, &res); err != nil {
+			clean = false
+		} else {
+			for _, id := range res.BrowserContextIDs {
+				if id == c.id {
+					clean = false
+				}
+			}
+		}
+		if !clean {
+			c.browser.MarkDirty()
+		}
+	})
+}
+
+// Page is a single tab driven over CDP.
+type Page struct {
+	browser   *Browser
+	ctx       *Context
+	sessionID string
+	targetID  string
+	fetchMu   sync.Mutex
+}
+
+func (p *Page) init(ctx context.Context) error {
+	if err := p.browser.conn.CallCtx(ctx, p.sessionID, "Page.enable", nil, nil); err != nil {
+		return err
+	}
+	if err := p.browser.conn.CallCtx(ctx, p.sessionID, "Runtime.enable", nil, nil); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (p *Page) call(ctx context.Context, method string, params any, out any) error {
+	return p.browser.conn.CallCtx(ctx, p.sessionID, method, params, out)
+}
+
+// Eval evaluates JS in the page and returns the raw value.
+func (p *Page) Eval(ctx context.Context, expression string) (json.RawMessage, error) {
+	var res struct {
+		Result struct {
+			Value json.RawMessage `json:"value"`
+			Type  string          `json:"type"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	err := p.call(ctx, "Runtime.evaluate", map[string]any{
+		"expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true,
+	}, &res)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExceptionDetails != nil {
+		return nil, fmt.Errorf("JS exception: %s", res.ExceptionDetails.Text)
+	}
+	return res.Result.Value, nil
+}
+
+// EvalString returns the string value of a JS expression.
+func (p *Page) EvalString(ctx context.Context, expression string) (string, error) {
+	raw, err := p.Eval(ctx, expression)
+	if err != nil {
+		return "", err
+	}
+	var s string
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// SetUserAgent overrides the page user agent (used when a context has none).
+func (p *Page) SetUserAgent(ctx context.Context, ua string) error {
+	return p.call(ctx, "Emulation.setUserAgentOverride", map[string]any{"userAgent": ua}, nil)
+}
+
+// WaitDocLoaded waits until document.readyState is complete (or interactive for frames).
+func (p *Page) WaitDocLoaded(ctx context.Context) {
+	for {
+		state, err := p.EvalString(ctx, "document.readyState")
+		if err == nil && (state == "complete" || state == "interactive") {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Navigate performs a full-load navigation and waits for the page to settle.
+func (p *Page) Navigate(ctx context.Context, rawURL string, timeout time.Duration) error {
+	navCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	load, unsub := p.browser.conn.subscribe(p.sessionID, "Page.loadEventFired")
+	defer unsub()
+	var res struct {
+		ErrorText string `json:"errorText"`
+	}
+	if err := p.call(navCtx, "Page.navigate", map[string]any{"url": rawURL}, &res); err != nil {
+		return err
+	}
+	if res.ErrorText != "" {
+		return fmt.Errorf("navigation failed: %s", res.ErrorText)
+	}
+	select {
+	case <-load.ch:
+	case <-load.done:
+		return errors.New("CDP connection closed during navigation")
+	case <-navCtx.Done():
+		return fmt.Errorf("navigation timed out after %s", timeout)
+	}
+	return nil
+}
+
+// URL returns the current page URL.
+func (p *Page) URL(ctx context.Context) (string, error) {
+	return p.EvalString(ctx, "location.href")
+}
+
+// Title returns the current document title.
+func (p *Page) Title(ctx context.Context) (string, error) {
+	return p.EvalString(ctx, "document.title")
+}
+
+// HTML returns the current document markup.
+func (p *Page) HTML(ctx context.Context) (string, error) {
+	return p.EvalString(ctx, "document.documentElement ? document.documentElement.outerHTML : ''")
+}
+
+// NavigationStatus returns the HTTP status of the current navigation (0 if unknown).
+func (p *Page) NavigationStatus(ctx context.Context) int {
+	raw, err := p.Eval(ctx, "(()=>{const e=performance.getEntriesByType('navigation')[0];return e&&e.responseStatus?e.responseStatus:0})()")
+	if err != nil {
+		return 0
+	}
+	var n int
+	if json.Unmarshal(raw, &n) != nil {
+		return 0
+	}
+	return n
+}
+
+// StableHTML waits for the DOM to stop changing length for cfg.HTMLSettleRounds polls.
+func (p *Page) StableHTML(ctx context.Context, cfg Config) (string, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	p.WaitDocLoaded(waitCtx)
+	cancel()
+	html, err := p.HTML(ctx)
+	if err != nil {
+		return "", err
+	}
+	if cfg.HTMLSettleRounds <= 0 || cfg.HTMLSettlePoll <= 0 || cfg.HTMLSettleMax <= 0 {
+		return html, nil
+	}
+	deadline := time.Now().Add(cfg.HTMLSettleMax)
+	stable := 0
+	for stable < cfg.HTMLSettleRounds && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return html, nil
+		case <-time.After(cfg.HTMLSettlePoll):
+		}
+		cur, err := p.HTML(ctx)
+		if err != nil {
+			break
+		}
+		if len(cur) == len(html) {
+			stable++
+		} else {
+			stable = 0
+		}
+		html = cur
+	}
+	return html, nil
+}
+
+// findCheckboxInTree walks pierced documents, shadow roots and nested frames.
+func findCheckboxInTree(root *domNode) *domNode {
+	if root == nil {
+		return nil
+	}
+	stack := []*domNode{root}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if n == nil {
+			continue
+		}
+		name := strings.ToUpper(n.NodeName)
+		if name == "" && n.LocalName != "" {
+			name = strings.ToUpper(n.LocalName)
+		}
+		if name == "INPUT" {
+			if t, ok := attrValue(n, "type"); ok && strings.EqualFold(t, "checkbox") {
+				return n
+			}
+		}
+		if n.ContentDocument != nil {
+			stack = append(stack, n.ContentDocument)
+		}
+		for i := len(n.ShadowRoots) - 1; i >= 0; i-- {
+			sr := n.ShadowRoots[i]
+			if sr == nil || strings.EqualFold(sr.ShadowRootType, "user-agent") {
+				continue
+			}
+			stack = append(stack, sr)
+		}
+		for i := len(n.Children) - 1; i >= 0; i-- {
+			stack = append(stack, n.Children[i])
+		}
+	}
+	return nil
+}
+
+func findFrameCandidates(root *domNode) []*domNode {
+	if root == nil {
+		return nil
+	}
+	var out []*domNode
+	stack := []*domNode{root}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if n == nil {
+			continue
+		}
+		name := strings.ToUpper(n.NodeName)
+		if name == "" {
+			name = strings.ToUpper(n.LocalName)
+		}
+		if name == "IFRAME" {
+			out = append(out, n)
+		}
+		if n.ContentDocument != nil {
+			stack = append(stack, n.ContentDocument)
+		}
+		for i := len(n.ShadowRoots) - 1; i >= 0; i-- {
+			sr := n.ShadowRoots[i]
+			if sr != nil && !strings.EqualFold(sr.ShadowRootType, "user-agent") {
+				stack = append(stack, sr)
+			}
+		}
+		for i := len(n.Children) - 1; i >= 0; i-- {
+			stack = append(stack, n.Children[i])
+		}
+	}
+	return out
+}
+
+// attachFrame attaches to an out-of-process iframe and returns its flattened session.
+func (p *Page) attachFrame(ctx context.Context, frameID string) (string, error) {
+	if frameID == "" {
+		return "", errors.New("empty frame id")
+	}
+	// Attaching to an out-of-process iframe only works after Chromium refreshes
+	// its target list for the browser process (notably for incognito contexts).
+	_ = p.browser.conn.CallCtx(ctx, "", "Target.getTargets", nil, nil)
+	var res struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := p.browser.conn.CallCtx(ctx, "", "Target.attachToTarget", map[string]any{"targetId": frameID, "flatten": true}, &res); err != nil {
+		return "", err
+	}
+	if res.SessionID == "" {
+		return "", errors.New("no frame session")
+	}
+	return res.SessionID, nil
+}
+
+func (p *Page) detachFrame(session string) {
+	if session == "" || session == p.sessionID {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = p.browser.conn.CallCtx(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
+}
+
+func (p *Page) getDocument(ctx context.Context, session string) (*domNode, error) {
+	var res struct {
+		Root *domNode `json:"root"`
+	}
+	if err := p.browser.conn.CallCtx(ctx, session, "DOM.getDocument", map[string]any{"depth": -1, "pierce": true}, &res); err != nil {
+		return nil, err
+	}
+	return res.Root, nil
+}
+
+func toCandidate(n *domNode, session string) *checkboxCandidate {
+	c := &checkboxCandidate{node: n, sessionID: session}
+	if v, ok := attrValue(n, "aria-checked"); ok && strings.EqualFold(v, "true") {
+		c.checked = true
+	}
+	if _, ok := attrValue(n, "disabled"); ok {
+		c.disabled = true
+	}
+	if v, ok := attrValue(n, "checked"); ok && strings.EqualFold(v, "checked") {
+		c.checked = true
+	}
+	return c
+}
+
+func (p *Page) findCheckboxAt(ctx context.Context, session string, root *domNode, depth int, attached *[]string) *checkboxCandidate {
+	if n := findCheckboxInTree(root); n != nil {
+		return toCandidate(n, session)
+	}
+	if depth >= 5 {
+		return nil
+	}
+	for _, frame := range findFrameCandidates(root) {
+		if frame.ContentDocument != nil {
+			continue
+		}
+		frameID := frame.FrameID
+		if frameID == "" && frame.BackendNodeID != 0 {
+			var desc struct {
+				Node struct {
+					FrameID string `json:"frameId"`
+				} `json:"node"`
+			}
+			if err := p.browser.conn.CallCtx(ctx, session, "DOM.describeNode", map[string]any{"backendNodeId": frame.BackendNodeID, "depth": 1}, &desc); err == nil {
+				frameID = desc.Node.FrameID
+			}
+		}
+		if frameID == "" {
+			continue
+		}
+		frameSession, err := p.attachFrame(ctx, frameID)
+		if err != nil {
+			continue
+		}
+		*attached = append(*attached, frameSession)
+		doc, err := p.getDocument(ctx, frameSession)
+		if err != nil {
+			continue
+		}
+		if c := p.findCheckboxAt(ctx, frameSession, doc, depth+1, attached); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// FindTurnstileCheckbox walks the main document, shadow roots and same-origin
+// iframes, then crosses into out-of-process iframes up to five levels deep.
+func (p *Page) FindTurnstileCheckbox(ctx context.Context, session string, depth int, attached *[]string) *checkboxCandidate {
+	if session == "" {
+		session = p.sessionID
+	}
+	doc, err := p.getDocument(ctx, session)
+	if err != nil {
+		return nil
+	}
+	return p.findCheckboxAt(ctx, session, doc, depth, attached)
+}
+
+func (p *Page) clickCandidate(ctx context.Context, c *checkboxCandidate) bool {
+	if c == nil {
+		return false
+	}
+	if c.checked || c.disabled {
+		return true
+	}
+	var resolved struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if err := p.browser.conn.CallCtx(ctx, c.sessionID, "DOM.resolveNode", map[string]any{"nodeId": c.node.NodeID}, &resolved); err == nil && resolved.Object.ObjectID != "" {
+		var out struct {
+			ExceptionDetails *json.RawMessage `json:"exceptionDetails"`
+		}
+		err := p.browser.conn.CallCtx(ctx, c.sessionID, "Runtime.callFunctionOn", map[string]any{
+			"objectId": resolved.Object.ObjectID, "functionDeclaration": "function(){this.click();}", "returnByValue": true, "userGesture": true,
+		}, &out)
+		if err == nil && out.ExceptionDetails == nil {
+			return true
+		}
+	}
+	// Fall back to a native mouse click via the box model on the page session.
+	var box struct {
+		Model struct {
+			Content []float64 `json:"content"`
+		} `json:"model"`
+	}
+	if err := p.call(ctx, "DOM.getBoxModel", map[string]any{"backendNodeId": c.node.BackendNodeID}, &box); err != nil || len(box.Model.Content) != 8 {
+		return false
+	}
+	x := (box.Model.Content[0] + box.Model.Content[4]) / 2
+	y := (box.Model.Content[1] + box.Model.Content[5]) / 2
+	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
+	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
+	return true
+}
+
+// ClickTurnstile finds and clicks the Turnstile checkbox, returning false when none exists.
+func (p *Page) ClickTurnstile(ctx context.Context) bool {
+	attached := []string{}
+	defer func() {
+		for _, s := range attached {
+			p.detachFrame(s)
+		}
+	}()
+	cand := p.FindTurnstileCheckbox(ctx, p.sessionID, 0, &attached)
+	if cand == nil {
+		return false
+	}
+	return p.clickCandidate(ctx, cand)
+}
+
+// FetchInPage fetches a URL with the page's cookies and returns status, content type, final URL and body.
+func (p *Page) FetchInPage(ctx context.Context, rawURL string, maxBytes int64) (int, string, string, []byte, error) {
+	u, _ := json.Marshal(rawURL)
+	expr := fmt.Sprintf(`(async()=>{
+		try {
+			const r = await fetch(%s, {credentials:'include', redirect:'follow'});
+			const b = await r.arrayBuffer();
+			if (b.byteLength > %d) return JSON.stringify({error:'too large', size:b.byteLength});
+			const u = new Uint8Array(b); let bin = ''; const chunk = 0x8000;
+			for (let i = 0; i < u.length; i += chunk) { bin += String.fromCharCode.apply(null, u.subarray(i, i + chunk)); }
+			return JSON.stringify({status:r.status, type:r.headers.get('content-type') || '', url:r.url, body:btoa(bin)});
+		} catch (e) { return JSON.stringify({error:String(e)}); }
+	})()`, u, maxBytes)
+	raw, err := p.Eval(ctx, expr)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0, "", "", nil, fmt.Errorf("fetch result: %w", err)
+	}
+	var res struct {
+		Status int    `json:"status"`
+		Type   string `json:"type"`
+		URL    string `json:"url"`
+		Body   string `json:"body"`
+		Error  string `json:"error"`
+		Size   int64  `json:"size"`
+	}
+	if err := json.Unmarshal([]byte(s), &res); err != nil {
+		return 0, "", "", nil, fmt.Errorf("fetch result: %w", err)
+	}
+	if res.Error != "" {
+		if res.Error == "too large" {
+			return 0, "", "", nil, fmt.Errorf("fetch failed: too large (%d bytes)", res.Size)
+		}
+		return 0, "", "", nil, fmt.Errorf("fetch failed: %s", res.Error)
+	}
+	body, err := base64.StdEncoding.DecodeString(res.Body)
+	if err != nil {
+		return 0, "", "", nil, fmt.Errorf("fetch body: %w", err)
+	}
+	ct := res.Type
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return res.Status, ct, res.URL, body, nil
+}

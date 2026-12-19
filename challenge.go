@@ -17,7 +17,6 @@ var challengeMarkers = []string{
 	"enable javascript and cookies to continue",
 	"_cf_chl_opt",
 	"cf_chl_",
-	"cf-chl-",
 }
 
 func isChallengeDocument(title, html string) bool {
@@ -62,8 +61,7 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 	lowered := strings.ToLower(html)
 	if strings.Contains(lowered, "please complete the captcha") ||
 		strings.Contains(lowered, "enable javascript and cookies to continue") ||
-		strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_") ||
-		strings.Contains(lowered, "cf-chl-") {
+		strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_") {
 		return false
 	}
 	for _, marker := range blockMarkers {
@@ -74,16 +72,16 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 	return true
 }
 
-func hasClearanceCookie(p *Page) bool {
+func hasClearanceCookie(p *Page, rawURL string) bool {
 	if p == nil || p.ctx == nil {
 		return false
 	}
-	cookies, err := p.ctx.GetCookies()
+	cookies, err := p.ctx.GetCookiesForURL(rawURL)
 	return err == nil && cookies["cf_clearance"] != ""
 }
 
-func waitForClearanceCookie(ctx context.Context, p *Page, max time.Duration) bool {
-	if hasClearanceCookie(p) {
+func waitForClearanceCookie(ctx context.Context, p *Page, rawURL string, max time.Duration) bool {
+	if hasClearanceCookie(p, rawURL) {
 		return true
 	}
 	if max <= 0 {
@@ -96,7 +94,7 @@ func waitForClearanceCookie(ctx context.Context, p *Page, max time.Duration) boo
 			return false
 		case <-time.After(150 * time.Millisecond):
 		}
-		if hasClearanceCookie(p) {
+		if hasClearanceCookie(p, rawURL) {
 			return true
 		}
 	}
@@ -105,7 +103,7 @@ func waitForClearanceCookie(ctx context.Context, p *Page, max time.Duration) boo
 
 func challengeArtifacts(html string) bool {
 	lowered := strings.ToLower(html)
-	return strings.Contains(lowered, "challenge-platform") || strings.Contains(lowered, "cf_chl") || strings.Contains(lowered, "cf-chl")
+	return strings.Contains(lowered, "/cdn-cgi/challenge-platform") || strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_")
 }
 
 // Solve navigates to rawURL and handles Cloudflare challenge pages until they clear or time out.
@@ -158,7 +156,7 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 			if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
 				grace = cfg.ChallengeTimeout
 			}
-			if waitForClearanceCookie(ctx, p, grace) {
+			if waitForClearanceCookie(ctx, p, rawURL, grace) {
 				st := p.NavigationStatus(ctx)
 				if st == 0 {
 					st = status
@@ -173,18 +171,20 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	cfDetected = true
 	logf("Cloudflare challenge detected; polling for clearance")
 	deadline := time.Now().Add(cfg.ChallengeTimeout)
-	var nextClick time.Time
 	poll := cfg.ChallengePoll
 	if poll <= 0 {
 		poll = 250 * time.Millisecond
 	}
+	var nextClick time.Time
+	var clearanceAt time.Time
+	recovered := false
+	grace := 5 * time.Second
+	if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
+		grace = cfg.ChallengeTimeout
+	}
 	for {
 		if IsBypassed(ctx, p) {
-			grace := 5 * time.Second
-			if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
-				grace = cfg.ChallengeTimeout
-			}
-			waitForClearanceCookie(ctx, p, grace)
+			waitForClearanceCookie(ctx, p, rawURL, grace)
 			st := p.NavigationStatus(ctx)
 			if st == 0 {
 				st = status
@@ -196,13 +196,34 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 		if !now.Before(deadline) {
 			break
 		}
+		if hasClearanceCookie(p, rawURL) {
+			if clearanceAt.IsZero() {
+				clearanceAt = now
+			}
+			// Camoufox can receive cf_clearance while still sitting on the
+			// interstitial; one fresh navigation picks up the cleared page.
+			if !recovered && now.Sub(clearanceAt) >= 5*time.Second {
+				recovered = true
+				logf("Cloudflare clearance present but challenge remains; retrying navigation")
+				if err := p.Navigate(ctx, rawURL, 30*time.Second); err != nil {
+					logf("Recovery navigation failed: %s", safeErrorForLog(err))
+				}
+				nextClick = time.Time{}
+				clearanceAt = time.Now()
+				if newDeadline := time.Now().Add(5 * time.Second); newDeadline.After(deadline) {
+					deadline = newDeadline
+				}
+				continue
+			}
+		} else {
+			clearanceAt = time.Time{}
+		}
 		if !now.Before(nextClick) && p.ClickTurnstile(ctx) {
 			logf("Turnstile checkbox clicked")
 			nextClick = time.Now().Add(cfg.ClickCooldown)
 		}
 		select {
 		case <-ctx.Done():
-			logf("Challenge polling cancelled")
 			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
 		case <-time.After(poll):
 		}

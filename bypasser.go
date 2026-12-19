@@ -377,7 +377,7 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 			fileStart := time.Now()
 			if fileURL := FindFileURL(ctx, p, b.cfg, rawURL, logf, 6*time.Second, 25*time.Second); fileURL != "" {
 				b.log(ctx, slog.LevelInfo, "file redirect detected", "url", sanitizeURLForLog(rawURL), "file_url", sanitizeURLForLog(fileURL), "duration_ms", time.Since(fileStart).Milliseconds())
-				dl, err := b.download(ctx, fileURL, mustGetCookies(session), mustGetUA(ctx, session, p), proxyServer, rawURL)
+				dl, err := b.download(ctx, fileURL, mustGetCookies(session, rawURL), mustGetUA(ctx, session, p), proxyServer, rawURL)
 				if err != nil {
 					return nil, result.CFDetected, err
 				}
@@ -386,7 +386,7 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 			}
 		}
 	}
-	cookies, err := session.GetCookies()
+	cookies, err := session.GetCookiesForURL(rawURL)
 	if err != nil {
 		return nil, result.CFDetected, err
 	}
@@ -395,8 +395,8 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	return data, result.CFDetected, nil
 }
 
-func mustGetCookies(c *Context) map[string]string {
-	cookies, err := c.GetCookies()
+func mustGetCookies(c *Context, rawURL string) map[string]string {
+	cookies, err := c.GetCookiesForURL(rawURL)
 	if err != nil || cookies == nil {
 		return map[string]string{}
 	}
@@ -634,7 +634,7 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 			ch <- tsRes{tok: nil}
 			return
 		}
-		cookies, _ := session.GetCookies()
+		cookies, _ := session.GetCookiesForURL(req.URL)
 		if cookies == nil {
 			cookies = map[string]string{}
 		}

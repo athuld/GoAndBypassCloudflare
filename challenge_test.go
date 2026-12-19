@@ -20,6 +20,7 @@ func TestChallengeDocumentDetection(t *testing.T) {
 		{"Blocked", "<html>Sorry, you have been blocked</html>", true},
 		{"Login", "<html><body>Please complete the captcha to continue</body></html>", true},
 		{"Example Domain", "<html><body>Example content</body></html>", false},
+		{"nowsecure.nl", "<html><div id=\"cf-chl-widget-demo\"><input name=\"cf-turnstile-response\"></div></html>", false},
 	}
 	for _, tc := range cases {
 		if got := isChallengeDocument(tc.title, tc.html); got != tc.want {

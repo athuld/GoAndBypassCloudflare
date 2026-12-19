@@ -211,6 +211,7 @@ func browserArgsForKind(_, locale string) []string {
 	return []string{
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-blink-features=AutomationControlled",
 		"--disable-dev-shm-usage",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--lang=" + locale,

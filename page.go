@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,8 @@ func attrValue(n *domNode, name string) (string, bool) {
 type checkboxCandidate struct {
 	node      *domNode
 	sessionID string
+	offsetX   float64
+	offsetY   float64
 	checked   bool
 	disabled  bool
 }
@@ -118,22 +121,93 @@ func (c *Context) SetCookies(cookies map[string]string, rawURL string) error {
 	return c.browser.conn.CallCtx(ctx, "", "Storage.setCookies", map[string]any{"cookies": list, "browserContextId": c.id}, nil)
 }
 
-// GetCookies returns all cookies in this context as a name->value map.
-func (c *Context) GetCookies() (map[string]string, error) {
+type contextCookie struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Domain string `json:"domain"`
+	Path   string `json:"path"`
+}
+
+func (c *Context) rawCookies() ([]contextCookie, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var res struct {
-		Cookies []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"cookies"`
+		Cookies []contextCookie `json:"cookies"`
 	}
 	if err := c.browser.conn.CallCtx(ctx, "", "Storage.getCookies", map[string]any{"browserContextId": c.id}, &res); err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(res.Cookies))
-	for _, ck := range res.Cookies {
+	return res.Cookies, nil
+}
+
+// GetCookies returns all cookies in this context as a name->value map.
+func (c *Context) GetCookies() (map[string]string, error) {
+	raw, err := c.rawCookies()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(raw))
+	for _, ck := range raw {
 		out[ck.Name] = ck.Value
+	}
+	return out, nil
+}
+
+// GetCookiesForURL returns cookies that apply to rawURL, choosing the most
+// specific domain/path when the context holds same-named cookies for several
+// origins (for example a Turnstile iframe's own cf_clearance).
+func (c *Context) GetCookiesForURL(rawURL string) (map[string]string, error) {
+	raw, err := c.rawCookies()
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		out := make(map[string]string, len(raw))
+		for _, ck := range raw {
+			out[ck.Name] = ck.Value
+		}
+		return out, nil
+	}
+	host := strings.ToLower(parsed.Hostname())
+	reqPath := parsed.EscapedPath()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	type best struct {
+		value string
+		score int
+	}
+	chosen := make(map[string]best, len(raw))
+	for _, ck := range raw {
+		domain := strings.ToLower(ck.Domain)
+		hostOnly := !strings.HasPrefix(domain, ".")
+		base := strings.TrimPrefix(domain, ".")
+		if hostOnly {
+			if host != base {
+				continue
+			}
+		} else if host != base && !strings.HasSuffix(host, "."+base) {
+			continue
+		}
+		ckPath := ck.Path
+		if ckPath == "" {
+			ckPath = "/"
+		}
+		if reqPath != ckPath && !strings.HasPrefix(reqPath, strings.TrimSuffix(ckPath, "/")+"/") {
+			continue
+		}
+		score := len(base)*2 + len(ckPath)
+		if hostOnly {
+			score += 1000
+		}
+		if prev, ok := chosen[ck.Name]; !ok || score > prev.score {
+			chosen[ck.Name] = best{value: ck.Value, score: score}
+		}
+	}
+	out := make(map[string]string, len(chosen))
+	for name, ck := range chosen {
+		out[name] = ck.value
 	}
 	return out, nil
 }
@@ -470,8 +544,8 @@ func (p *Page) getDocument(ctx context.Context, session string) (*domNode, error
 	return res.Root, nil
 }
 
-func toCandidate(n *domNode, session string) *checkboxCandidate {
-	c := &checkboxCandidate{node: n, sessionID: session}
+func toCandidate(n *domNode, session string, offsetX, offsetY float64) *checkboxCandidate {
+	c := &checkboxCandidate{node: n, sessionID: session, offsetX: offsetX, offsetY: offsetY}
 	if v, ok := attrValue(n, "aria-checked"); ok && strings.EqualFold(v, "true") {
 		c.checked = true
 	}
@@ -484,9 +558,24 @@ func toCandidate(n *domNode, session string) *checkboxCandidate {
 	return c
 }
 
-func (p *Page) findCheckboxAt(ctx context.Context, session string, root *domNode, depth int, attached *[]string) *checkboxCandidate {
+func (p *Page) nodeContentOrigin(ctx context.Context, session string, backendNodeID int) (float64, float64, bool) {
+	if backendNodeID == 0 {
+		return 0, 0, false
+	}
+	var box struct {
+		Model struct {
+			Content []float64 `json:"content"`
+		} `json:"model"`
+	}
+	if err := p.browser.conn.CallCtx(ctx, session, "DOM.getBoxModel", map[string]any{"backendNodeId": backendNodeID}, &box); err != nil || len(box.Model.Content) != 8 {
+		return 0, 0, false
+	}
+	return box.Model.Content[0], box.Model.Content[1], true
+}
+
+func (p *Page) findCheckboxAt(ctx context.Context, session string, root *domNode, depth int, attached *[]string, offsetX, offsetY float64) *checkboxCandidate {
 	if n := findCheckboxInTree(root); n != nil {
-		return toCandidate(n, session)
+		return toCandidate(n, session, offsetX, offsetY)
 	}
 	if depth >= 5 {
 		return nil
@@ -509,6 +598,10 @@ func (p *Page) findCheckboxAt(ctx context.Context, session string, root *domNode
 		if frameID == "" {
 			continue
 		}
+		fx, fy, ok := p.nodeContentOrigin(ctx, session, frame.BackendNodeID)
+		if !ok {
+			continue
+		}
 		frameSession, err := p.attachFrame(ctx, frameID)
 		if err != nil {
 			continue
@@ -518,7 +611,7 @@ func (p *Page) findCheckboxAt(ctx context.Context, session string, root *domNode
 		if err != nil {
 			continue
 		}
-		if c := p.findCheckboxAt(ctx, frameSession, doc, depth+1, attached); c != nil {
+		if c := p.findCheckboxAt(ctx, frameSession, doc, depth+1, attached, offsetX+fx, offsetY+fy); c != nil {
 			return c
 		}
 	}
@@ -535,7 +628,7 @@ func (p *Page) FindTurnstileCheckbox(ctx context.Context, session string, depth 
 	if err != nil {
 		return nil
 	}
-	return p.findCheckboxAt(ctx, session, doc, depth, attached)
+	return p.findCheckboxAt(ctx, session, doc, depth, attached, 0, 0)
 }
 
 func (p *Page) clickCandidate(ctx context.Context, c *checkboxCandidate) bool {
@@ -545,40 +638,42 @@ func (p *Page) clickCandidate(ctx context.Context, c *checkboxCandidate) bool {
 	if c.checked || c.disabled {
 		return true
 	}
-	var resolved struct {
-		Object struct {
-			ObjectID string `json:"objectId"`
-		} `json:"object"`
-	}
-	if err := p.browser.conn.CallCtx(ctx, c.sessionID, "DOM.resolveNode", map[string]any{"nodeId": c.node.NodeID}, &resolved); err == nil && resolved.Object.ObjectID != "" {
-		var out struct {
-			ExceptionDetails *json.RawMessage `json:"exceptionDetails"`
-		}
-		err := p.browser.conn.CallCtx(ctx, c.sessionID, "Runtime.callFunctionOn", map[string]any{
-			"objectId": resolved.Object.ObjectID, "functionDeclaration": "function(){this.click();}", "returnByValue": true, "userGesture": true,
-		}, &out)
-		if err == nil && out.ExceptionDetails == nil {
-			return true
-		}
-	}
-	// Fall back to a native mouse click via the box model on the page session.
 	var box struct {
 		Model struct {
 			Content []float64 `json:"content"`
 		} `json:"model"`
 	}
-	if err := p.call(ctx, "DOM.getBoxModel", map[string]any{"backendNodeId": c.node.BackendNodeID}, &box); err != nil || len(box.Model.Content) != 8 {
-		return false
+	if err := p.browser.conn.CallCtx(ctx, c.sessionID, "DOM.getBoxModel", map[string]any{"backendNodeId": c.node.BackendNodeID}, &box); err == nil && len(box.Model.Content) == 8 {
+		x := c.offsetX + (box.Model.Content[0]+box.Model.Content[4])/2
+		y := c.offsetY + (box.Model.Content[1]+box.Model.Content[5])/2
+		_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+		_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
+		_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
+		return true
 	}
-	x := (box.Model.Content[0] + box.Model.Content[4]) / 2
-	y := (box.Model.Content[1] + box.Model.Content[5]) / 2
-	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
-	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
-	_ = p.call(ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}, nil)
-	return true
+	conn := p.browser.conn
+	var resolved struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if err := conn.CallCtx(ctx, c.sessionID, "DOM.resolveNode", map[string]any{"nodeId": c.node.NodeID}, &resolved); err == nil && resolved.Object.ObjectID != "" {
+		var out struct {
+			ExceptionDetails *struct{} `json:"exceptionDetails"`
+		}
+		callParams := map[string]any{
+			"objectId":            resolved.Object.ObjectID,
+			"functionDeclaration": "function(){this.click();}",
+			"returnByValue":       true,
+			"userGesture":         true,
+		}
+		if err := conn.CallCtx(ctx, c.sessionID, "Runtime.callFunctionOn", callParams, &out); err == nil && out.ExceptionDetails == nil {
+			return true
+		}
+	}
+	return false
 }
 
-// ClickTurnstile finds and clicks the Turnstile checkbox, returning false when none exists.
 func (p *Page) ClickTurnstile(ctx context.Context) bool {
 	if p.browser.kind == browserKindCamoufox && p.browser.bridge != nil {
 		return p.browser.bridge.clickTurnstile(ctx, p.targetID)

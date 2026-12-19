@@ -83,21 +83,51 @@ func silenceFoxbridgeLogs() {
 }
 
 // ensureCamouMainWorld enables Camoufox's opt-in main-world evaluation so the
-// Turnstile widget page and its callbacks run in the page's real global.
+// Turnstile widget page and its callbacks run in the page's real global, and
+// pins a consistent screen/window geometry so headless challenges can render.
 func ensureCamouMainWorld() {
 	camouEnvMu.Lock()
 	defer camouEnvMu.Unlock()
-	cfg := map[string]any{}
+	base := map[string]any{}
 	if raw := strings.TrimSpace(os.Getenv("CAMOU_CONFIG")); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &cfg)
+		_ = json.Unmarshal([]byte(raw), &base)
 	}
-	if cfg == nil {
-		cfg = map[string]any{}
+	if raw := strings.TrimSpace(os.Getenv("CAMOU_CONFIG_1")); raw != "" {
+		variant := map[string]any{}
+		if json.Unmarshal([]byte(raw), &variant) == nil {
+			for k, v := range base {
+				if _, ok := variant[k]; !ok {
+					variant[k] = v
+				}
+			}
+			base = variant
+		}
 	}
-	cfg["allowMainWorld"] = true
-	cfg["forceScopeAccess"] = true
-	if raw, err := json.Marshal(cfg); err == nil {
+	if base == nil {
+		base = map[string]any{}
+	}
+	base["allowMainWorld"] = true
+	base["forceScopeAccess"] = true
+	defaults := map[string]any{
+		"screen.width":       1920,
+		"screen.height":      1080,
+		"screen.availWidth":  1920,
+		"screen.availHeight": 1080,
+		"screen.colorDepth":  24,
+		"screen.pixelDepth":  24,
+		"window.outerWidth":  1920,
+		"window.outerHeight": 1080,
+		"window.screenX":     0,
+		"window.screenY":     0,
+	}
+	for k, v := range defaults {
+		if _, ok := base[k]; !ok {
+			base[k] = v
+		}
+	}
+	if raw, err := json.Marshal(base); err == nil {
 		_ = os.Setenv("CAMOU_CONFIG", string(raw))
+		_ = os.Setenv("CAMOU_CONFIG_1", string(raw))
 	}
 }
 
@@ -110,12 +140,34 @@ func freeTCPPort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
+// writeCamoufoxStartupPrefs applies prefs that Gecko reads during startup
+// before Juggler's Browser.enable can take effect. The cross-origin opener
+// pref keeps challenge iframes accessible to the page-level checkbox finder.
+func writeCamoufoxStartupPrefs(profile string) error {
+	if profile == "" {
+		return nil
+	}
+	content := "user_pref(\"browser.tabs.remote.useCrossOriginOpenerPolicy\", false);\n" +
+		"user_pref(\"dom.ipc.processCount\", 1);\n" +
+		"user_pref(\"dom.ipc.contentProcessCount\", 1);\n" +
+		"user_pref(\"dom.ipc.processPrelaunch\", false);\n" +
+		"user_pref(\"media.peerconnection.enabled\", false);\n" +
+		"user_pref(\"permissions.default.geo\", 1);\n" +
+		"user_pref(\"permissions.default.image\", 1);\n" +
+		"user_pref(\"webgl.force-enabled\", true);\n" +
+		"user_pref(\"webgl.enable-webgl2\", true);\n"
+	return os.WriteFile(filepath.Join(profile, "user.js"), []byte(content), 0o600)
+}
+
 func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, string, error) {
 	port, err := freeTCPPort()
 	if err != nil {
 		return nil, "", fmt.Errorf("allocate camoufox bridge port: %w", err)
 	}
 	ensureCamouMainWorld()
+	if err := writeCamoufoxStartupPrefs(profile); err != nil {
+		return nil, "", fmt.Errorf("write camoufox startup prefs: %w", err)
+	}
 	silenceFoxbridgeLogs()
 	proc := firefox.New()
 	if err := proc.Start(firefox.Config{
@@ -272,24 +324,41 @@ func (c *camoufoxBridge) installEventTracking(be backend.Backend) {
 	})
 }
 
-const camoCheckboxClickJS = `(function(){try{
-	const found=[];
-	const walk=function(root){
-		if(!root||!root.querySelectorAll) return;
-		for(const el of root.querySelectorAll('input[type="checkbox"]')) found.push(el);
-		for(const el of root.querySelectorAll('*')){
-			const sr=el.openOrClosedShadowRoot||el.shadowRoot;
-			if(sr) walk(sr);
-			if(el.tagName==='IFRAME'){try{if(el.contentDocument) walk(el.contentDocument);}catch(e){}}
+const camoCheckboxBoxJS = `(function(){try{
+	const walk=function(root,ox,oy,depth){
+		if(!root||!root.querySelectorAll||depth>6) return null;
+		let nodes=[];
+		try{nodes=root.querySelectorAll('*');}catch(e){return null;}
+		for(const el of nodes){
+			const tag=(el.tagName||'').toUpperCase();
+			if(tag==='INPUT' && (el.type||'').toLowerCase()==='checkbox'){
+				const r=el.getBoundingClientRect();
+				if(r.width>0 && r.height>0){
+					const done=el.getAttribute('aria-checked')==='true'||el.disabled;
+					return {status:done?'done':'clicked',x:ox+r.x+r.width/2,y:oy+r.y+r.height/2};
+				}
+			}
+			let sr=null;
+			try{sr=el.openOrClosedShadowRoot||el.shadowRoot;}catch(e){}
+			if(sr){
+				const found=walk(sr,ox,oy,depth+1);
+				if(found) return found;
+			}
+			if(tag==='IFRAME'){
+				try{
+					const doc=el.contentDocument;
+					if(doc){
+						const r=el.getBoundingClientRect();
+						const found=walk(doc,ox+r.x+(el.clientLeft||0),oy+r.y+(el.clientTop||0),depth+1);
+						if(found) return found;
+					}
+				}catch(e){}
+			}
 		}
+		return null;
 	};
-	walk(document);
-	if(!found.length) return 'none';
-	const el=found[0];
-	if(el.getAttribute('aria-checked')==='true' || el.disabled) return 'done';
-	el.click();
-	return 'clicked';
-}catch(e){return 'err:'+String(e)}})()`
+	return JSON.stringify(walk(document,0,0,0)||{status:'none'});
+}catch(e){return JSON.stringify({status:'err:'+String(e)})}})()`
 
 func (c *camoufoxBridge) mainFrameContext(targetID string) (session, executionContextID string) {
 	if c == nil || targetID == "" {
@@ -409,41 +478,70 @@ func (c *camoufoxBridge) callMainWorldInContext(session, executionContextID, exp
 }
 
 func (c *camoufoxBridge) clickTurnstile(ctx context.Context, targetID string) bool {
-	if c == nil || targetID == "" {
+	if c == nil || targetID == "" || ctx.Err() != nil {
 		return false
 	}
-	c.eventMu.Lock()
-	session := c.targetSession[targetID]
-	contexts := append([]camoExecContext(nil), c.execContexts[session]...)
-	c.eventMu.Unlock()
-	if session == "" || len(contexts) == 0 {
+	session, ctxID := c.mainFrameContext(targetID)
+	if session == "" || ctxID == "" {
 		return false
 	}
-	for _, ec := range contexts {
-		params := encodeParams(map[string]any{
-			"executionContextId": ec.id,
-			"expression":         camoCheckboxClickJS,
-			"returnByValue":      true,
-		})
-		raw, err := c.backend.Call(session, "Runtime.evaluate", params)
-		if err != nil {
-			continue
+	raw, err := c.backend.Call(session, "Runtime.evaluate", encodeParams(map[string]any{
+		"executionContextId": ctxID,
+		"expression":         camoCheckboxBoxJS,
+		"returnByValue":      true,
+	}))
+	if err != nil {
+		return false
+	}
+	var outer struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &outer) != nil || outer.Result.Value == "" {
+		return false
+	}
+	var box struct {
+		Status string  `json:"status"`
+		X      float64 `json:"x"`
+		Y      float64 `json:"y"`
+	}
+	if json.Unmarshal([]byte(outer.Result.Value), &box) != nil {
+		return false
+	}
+	if box.Status == "done" {
+		return true
+	}
+	if box.Status != "clicked" {
+		return false
+	}
+	events := []struct {
+		typ        string
+		buttons    int
+		clickCount int
+	}{
+		{"mousemove", 0, 0},
+		{"mousedown", 1, 1},
+		{"mouseup", 0, 1},
+	}
+	for _, ev := range events {
+		if ctx.Err() != nil {
+			return false
 		}
-		var res struct {
-			Result struct {
-				Value string `json:"value"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(raw, &res) != nil {
-			continue
-		}
-		if res.Result.Value == "clicked" || res.Result.Value == "done" {
-			return true
+		if _, err := c.backend.Call(session, "Page.dispatchMouseEvent", encodeParams(map[string]any{
+			"type":       ev.typ,
+			"x":          box.X,
+			"y":          box.Y,
+			"button":     0,
+			"buttons":    ev.buttons,
+			"clickCount": ev.clickCount,
+			"modifiers":  0,
+		})); err != nil {
+			return false
 		}
 	}
-	return false
+	return true
 }
-
 func waitTCP(addr string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {

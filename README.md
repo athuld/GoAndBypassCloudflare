@@ -168,6 +168,8 @@ go test -race ./...
 docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
 ```
 
+A pre-commit hook runs `go test -count=1 ./...` and blocks the commit if any test fails. Enable it after cloning with `git config core.hooksPath .githooks`.
+
 Browser integration tests use the local Camoufox (or explicitly configured CloakBrowser/Chromium) binary when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. The optional live Turnstile test uses Cloudflare's dummy keys and runs with `CF_TEST_TURNSTILE_LIVE=1 go test -run TestLiveTurnstileDummyKeys ./...`. Live tests against real Cloudflare-protected sites (`radar.cloudflare.com` and `nowsecure.nl`) run with `CF_TEST_REAL_SITES=1 go test -run TestLiveRealCloudflareSites ./...`.
 
 ## License

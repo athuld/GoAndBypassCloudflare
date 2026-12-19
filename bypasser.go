@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,7 @@ type CFBypasser struct {
 	inflight   sync.Map // key -> *sync.Mutex
 	mirror     *RequestMirror
 	mirrorOnce sync.Once
+	responses  *ResponseCache
 }
 
 // NewCFBypasser constructs a bypasser. Call Start before sending requests.
@@ -62,11 +64,12 @@ func NewCFBypasser(cfg Config, opts ...PoolOption) (*CFBypasser, error) {
 	}
 	logger := resolveLogger(cfg)
 	bf := &CFBypasser{
-		cfg:    cfg,
-		Cache:  NewCookieCache(cfg.CacheFile, cfg.CacheEnabled, cfg.CookieTTL),
-		Pool:   pool,
-		Relays: NewRelayRegistry(),
-		logger: logger,
+		cfg:       cfg,
+		Cache:     NewCookieCache(cfg.CacheFile, cfg.CacheEnabled, cfg.CookieTTL),
+		Pool:      pool,
+		Relays:    NewRelayRegistry(),
+		logger:    logger,
+		responses: NewResponseCache(cfg.CookieTTL, 512, 64<<20),
 	}
 	bf.Cache.logger = logger
 	bf.Pool.logger = logger
@@ -95,12 +98,19 @@ func (b *CFBypasser) CacheStats() CacheStats { return b.Cache.Stats() }
 func (b *CFBypasser) ClearCache() int {
 	n := b.Cache.Len()
 	b.Cache.ClearAll()
+	if b.responses != nil {
+		b.responses.Clear()
+	}
 	return n
 }
 
-// InvalidateCookies drops the cached cookies for a URL and proxy pair.
+// InvalidateCookies drops the cached cookies and responses for a URL and proxy pair.
 func (b *CFBypasser) InvalidateCookies(rawURL, proxy string) {
 	b.Cache.Invalidate(cacheKey(rawURL, proxy))
+	if b.responses != nil {
+		b.responses.Delete(responseCacheKey("html", rawURL, proxy))
+		b.responses.Delete(responseCacheKey("fetch", rawURL, proxy))
+	}
 }
 
 // MirrorRequest replays a request through the TLS-impersonating mirror.
@@ -666,12 +676,38 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 
 func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string, restore bool, mode string) (*BrowserData, error) {
 	b.Cache.ClearExpired()
+	if b.responses != nil {
+		b.responses.ClearExpired()
+	}
+	respKey := responseCacheKey(mode, rawURL, proxy)
+	if restore && b.cfg.CacheEnabled && (mode == "html" || mode == "fetch") {
+		if cached := b.responses.Get(respKey); cached != nil {
+			b.log(ctx, slog.LevelInfo, "response served from cache", "mode", mode, "url", sanitizeURLForLog(rawURL), "bytes", len(cached.HTML)+len(cached.Body))
+			return cached, nil
+		}
+	}
 	b.log(ctx, slog.LevelDebug, "browser bypass starting", "mode", mode, "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "restore_cache", restore, "cache_key", key)
 	var cachedCookies map[string]string
+	var cachedUA string
 	if restore {
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 			cachedCookies = cached.Cookies
+			cachedUA = cached.UserAgent
 			b.log(ctx, slog.LevelInfo, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
+		}
+	}
+	if restore && (mode == "html" || mode == "fetch") {
+		if data, ok := b.tryHTTPFastPath(ctx, rawURL, proxy, cachedCookies, cachedUA, mode); ok {
+			if b.cfg.CacheEnabled {
+				if b.responses != nil {
+					b.responses.Set(respKey, data, b.cfg.CookieTTL)
+				}
+				if len(data.Cookies) > 0 {
+					b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, nil)
+				}
+			}
+			b.log(ctx, slog.LevelInfo, "response completed via http fast path", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode, "bytes", len(data.HTML)+len(data.Body), "cookies_count", len(data.Cookies))
+			return data, nil
 		}
 	}
 	proxyServer, relayed, err := b.resolveProxy(ctx, proxy)
@@ -701,7 +737,165 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 			exitIP = &ip
 		}
 		b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP)
+		if b.responses != nil && (mode == "html" || mode == "fetch") {
+			b.responses.Set(respKey, data, b.cfg.CookieTTL)
+		}
 		b.log(ctx, slog.LevelInfo, "cookies cached", "cache_key", key, "cookies_count", len(data.Cookies), "ttl", b.cfg.CookieTTL.String(), "ip_checked", b.cfg.IPCheckEnabled)
 	}
 	return data, nil
+}
+
+func responseCacheKey(mode, rawURL, proxy string) string {
+	return md5Hex(mode + "\x00" + rawURL + "\x00" + proxy)
+}
+
+func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, cachedCookies map[string]string, cachedUA, mode string) (*BrowserData, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (!strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http")) {
+		return nil, false
+	}
+	start := time.Now()
+	proxyServer, relayed, err := b.resolveProxy(ctx, proxy)
+	if err != nil {
+		return nil, false
+	}
+	if relayed {
+		defer b.Relays.Release(proxy)
+	}
+	preset := tlsPresetForConfig(b.cfg)
+	timeout := 6 * time.Second
+	doer, err := newHTTPClientWithPreset(proxyServer, timeout, true, preset)
+	if err != nil {
+		return nil, false
+	}
+	defer doer.Close()
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := fhttp.NewRequestWithContext(reqCtx, "GET", rawURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	chromeStyle := strings.Contains(strings.ToLower(preset), "chrome")
+	ua := strings.TrimSpace(cachedUA)
+	if ua == "" {
+		if chromeStyle {
+			ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+		} else {
+			ua = "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
+		}
+	}
+	req.Header.Set("User-Agent", ua)
+	var headerSet [][2]string
+	if chromeStyle {
+		headerSet = chromeHeaders(b.cfg.Locale)
+	} else {
+		headerSet = firefoxHeaders(b.cfg.Locale)
+	}
+	for _, h := range headerSet {
+		req.Header.Set(h[0], h[1])
+	}
+	if len(cachedCookies) > 0 {
+		req.Header.Set("Cookie", cookieHeader(cachedCookies))
+	}
+	resp, err := doer.Do(req)
+	if err != nil {
+		b.log(ctx, slog.LevelDebug, "http fast path failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+		return nil, false
+	}
+	defer resp.Body.Close()
+	limit := b.cfg.FetchMaxBytes
+	if limit <= 0 {
+		limit = 50 << 20
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(body)) > limit {
+		return nil, false
+	}
+	body = decodeBody(body, resp.Header.Get("Content-Encoding"))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || len(body) == 0 {
+		b.log(ctx, slog.LevelDebug, "http fast path rejected", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "bytes", len(body), "duration_ms", time.Since(start).Milliseconds())
+		return nil, false
+	}
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	lowerCT := strings.ToLower(ct)
+	if mode == "html" || strings.HasPrefix(lowerCT, "text/html") || strings.HasPrefix(lowerCT, "application/xhtml") {
+		htmlStr := string(body)
+		if isChallengeDocument(extractHTMLTitle(htmlStr), htmlStr) {
+			b.log(ctx, slog.LevelDebug, "http fast path hit challenge page", "mode", mode, "url", sanitizeURLForLog(rawURL), "duration_ms", time.Since(start).Milliseconds())
+			return nil, false
+		}
+	}
+	cookies := make(map[string]string, len(cachedCookies))
+	for k, v := range cachedCookies {
+		cookies[k] = v
+	}
+	for k, v := range parseSetCookieMap(resp.Header) {
+		cookies[k] = v
+	}
+	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: rawURL, UserAgent: ua, Cookies: cookies}
+	if mode == "html" {
+		data.HTML = string(body)
+	} else {
+		data.Body = body
+	}
+	b.log(ctx, slog.LevelDebug, "http fast path completed", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "bytes", len(body), "duration_ms", time.Since(start).Milliseconds())
+	return data, true
+}
+
+func cookieHeader(cookies map[string]string) string {
+	if len(cookies) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(cookies))
+	for name := range cookies {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+cookies[name])
+	}
+	return strings.Join(parts, "; ")
+}
+
+func parseSetCookieMap(header fhttp.Header) map[string]string {
+	out := map[string]string{}
+	for key, values := range header {
+		if !strings.EqualFold(key, "Set-Cookie") {
+			continue
+		}
+		for _, line := range values {
+			part := strings.TrimSpace(strings.SplitN(line, ";", 2)[0])
+			eq := strings.Index(part, "=")
+			if eq <= 0 {
+				continue
+			}
+			name := strings.TrimSpace(part[:eq])
+			if name != "" {
+				out[name] = strings.TrimSpace(part[eq+1:])
+			}
+		}
+	}
+	return out
+}
+
+func extractHTMLTitle(html string) string {
+	low := strings.ToLower(html)
+	i := strings.Index(low, "<title")
+	if i < 0 {
+		return ""
+	}
+	j := strings.Index(low[i:], ">")
+	if j < 0 {
+		return ""
+	}
+	start := i + j + 1
+	end := strings.Index(low[start:], "</title>")
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(html[start : start+end])
 }

@@ -106,6 +106,56 @@ func challengeArtifacts(html string) bool {
 	return strings.Contains(lowered, "/cdn-cgi/challenge-platform") || strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_")
 }
 
+func navigateWithRetry(ctx context.Context, p *Page, rawURL string, logf func(string, ...any)) bool {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if attempt == 1 {
+			logf("Navigating to %s", sanitizeURLForLog(rawURL))
+		} else {
+			logf("Retrying navigation to %s", sanitizeURLForLog(rawURL))
+		}
+		if err := p.Navigate(ctx, rawURL, 30*time.Second); err != nil {
+			logf("Navigation failed: %s", safeErrorForLog(err))
+		} else {
+			deadline := time.Now().Add(5 * time.Second)
+			blank := false
+			for {
+				pageURL, _ := p.URL(ctx)
+				if strings.HasPrefix(pageURL, "chrome-error://") {
+					logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
+					break
+				}
+				if pageURL != "" && pageURL != "about:blank" {
+					return true
+				}
+				if time.Now().After(deadline) {
+					logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
+					blank = true
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return false
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+			if !blank {
+				continue
+			}
+		}
+		if attempt < 2 {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+	return false
+}
+
 // Solve navigates to rawURL and handles Cloudflare challenge pages until they clear or time out.
 func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(string, ...any)) ChallengeResult {
 	if logf == nil {
@@ -113,36 +163,12 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	}
 	cfDetected := false
 	status := 200
-	logf("Navigating to %s", sanitizeURLForLog(rawURL))
-	if err := p.Navigate(ctx, rawURL, 30*time.Second); err != nil {
-		logf("Navigation failed: %s", safeErrorForLog(err))
+	if !navigateWithRetry(ctx, p, rawURL, logf) {
 		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
 	}
 	status = p.NavigationStatus(ctx)
 	if status == 0 {
 		status = 200
-	}
-	// A challenge page may replace about:blank a moment after the first load event.
-	urlDeadline := time.Now().Add(2 * time.Second)
-	pageURL := ""
-	for {
-		pageURL, _ = p.URL(ctx)
-		if strings.HasPrefix(pageURL, "chrome-error://") {
-			logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
-			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
-		}
-		if pageURL != "" && pageURL != "about:blank" {
-			break
-		}
-		if time.Now().After(urlDeadline) {
-			logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
-			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
-		}
-		select {
-		case <-ctx.Done():
-			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
-		case <-time.After(50 * time.Millisecond):
-		}
 	}
 	title, _ := p.Title(ctx)
 	html, err := p.HTML(ctx)

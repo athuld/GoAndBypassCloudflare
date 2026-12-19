@@ -24,7 +24,7 @@ go build -o goandbypasscloudflare ./cmd/goandbypasscloudflare
 ./goandbypasscloudflare --browsers 3
 ```
 
-`--headless` runs the browser without a window (Cloudflare may detect headless mode), `--enable-cache` turns on cookie and mirror-session caching, and `--auth-token` requires the token on every request. Camoufox is the default and auto-detected; set `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` to pick a specific binary. CloakBrowser/Chromium remain available as explicit overrides.
+`--headless` runs the browser without a window (Cloudflare may detect headless mode), `--enable-cache` turns on cookie, HTML/body response, and mirror-session caching plus the HTTP fast path for cached sessions, and `--auth-token` requires the token on every request. Camoufox is the default and auto-detected; set `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` to pick a specific binary. CloakBrowser/Chromium remain available as explicit overrides.
 
 ### Docker with Camoufox
 
@@ -78,7 +78,7 @@ Send both `cookies` and `user_agent` back when using the cookies in your own HTT
 curl "http://localhost:8000/html?url=https://protected-site.com"
 ```
 
-Returns raw HTML as `text/html; charset=utf-8` after the challenge clears and the DOM stops changing (`CF_HTML_SETTLE_*`). Response headers:
+Returns raw HTML as `text/html; charset=utf-8` after the challenge clears, or from the response cache when caching is enabled. `CF_HTML_SETTLE_*` controls DOM settling. Response headers:
 
 - `x-cf-bypasser-cookies` — number of cookies in the browser context
 - `x-cf-bypasser-user-agent` — user agent used

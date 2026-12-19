@@ -400,7 +400,7 @@ func (p *Page) NavigationStatus(ctx context.Context) int {
 
 // StableHTML waits for the DOM to stop changing length for cfg.HTMLSettleRounds polls.
 func (p *Page) StableHTML(ctx context.Context, cfg Config) (string, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	p.WaitDocLoaded(waitCtx)
 	cancel()
 	html, err := p.HTML(ctx)

@@ -4,8 +4,8 @@ GoAndBypassCloudflare runs Cloudflare challenges in a reused pool of Camoufox br
 
 - Clearance cookies, rendered HTML, raw response bytes and Turnstile tokens: `/cookies`, `/html`, `/fetch`, `/turnstile`
 - Request mirroring on any path and HTTP method with browser-matched TLS/HTTP2/HTTP3 fingerprints via httpcloak (Firefox profile for Camoufox, Chrome for Chromium-family fallbacks)
-- Pool and cache controls: `/browsers`, `/cache/stats`, `/cache/clear`
-- Pure Go server, CDP client, embedded Juggler bridge for Camoufox, cookie cache, proxy relay and TLS-impersonating mirror client
+- Pool and cache controls: `/browsers`, `/cache/stats`, `/cache/clear` (cookies, HTML/body responses, mirror sessions)
+- Pure Go server, CDP client, embedded Juggler bridge for Camoufox, cookie and response caches, HTTP fast path, proxy relay and TLS-impersonating mirror client
 - Structured request tracing with `X-Request-ID` propagation and secret redaction
 - Runs as a standalone server, a Docker container, or an importable Go package
 
@@ -145,7 +145,7 @@ tok, err := b.GetTurnstileToken(ctx, goandbypasscloudflare.TurnstileRequest{
 | `GET/POST /turnstile` | Solve a Turnstile widget and return a token |
 | `GET /health` | Public liveness probe: `{"status":"ok"}` |
 | `GET /browsers` | Browser pool status |
-| `GET /cache/stats`, `POST /cache/clear` | Cookie cache inspection and clearing |
+| `GET /cache/stats`, `POST /cache/clear` | Cache inspection and clearing (cookies, HTML/body responses, mirror sessions) |
 | `ANY /{path}` with `x-hostname` | Mirror any request through the cleared browser session and browser-matched TLS fingerprint |
 
 Full request/response details are in [docs/USAGE.md](docs/USAGE.md). Environment variables and defaults are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).

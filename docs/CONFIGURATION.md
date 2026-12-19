@@ -14,7 +14,7 @@ With caching disabled nothing is read from or written to disk, every request sol
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_CACHE_ENABLED` | `false` | Cache clearance cookies (memory + `cf_cookie_cache.json`) and reuse mirror sessions per `hostname:proxy`. Same as `--enable-cache`. |
+| `CF_CACHE_ENABLED` | `false` | Cache clearance cookies (memory + `cf_cookie_cache.json`), bounded HTML/body responses, and mirror sessions per `hostname:proxy`; enables the HTTP fast path before launching a browser. Same as `--enable-cache`. |
 | `CF_COOKIE_TTL_MINUTES` | `29` | Lifetime of cached clearance cookies. Keep under ~30 minutes; Cloudflare clearance is short-lived. |
 
 The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
@@ -62,9 +62,9 @@ Logs are structured key=value lines on stderr with a `trace_id` on every request
 | `CAMOUFOX_INSTALL_DIR` | unset | Additional directory checked for Camoufox executables. `/opt/camoufox` is always checked. |
 | `CF_HEADLESS` | `false` (`true` in Docker) | Run headless. Same as `--headless`. |
 | `CF_LOCALE` | `en-US` | Browser `--lang`/`Accept-Language` and the `Accept-Language` used by mirroring. |
-| `CF_HTML_SETTLE_POLL` | `0.5` | Seconds between HTML snapshots while `/html` waits for the DOM to stabilise. |
+| `CF_HTML_SETTLE_POLL` | `0.1` | Seconds between HTML snapshots while `/html` waits for the DOM to stabilise. |
 | `CF_HTML_SETTLE_STABLE_ROUNDS` | `2` | Equal-length snapshots in a row required before returning. Set to `0` to disable settling. |
-| `CF_HTML_SETTLE_MAX` | `10` | Maximum seconds `/html` waits for the DOM to stabilise. |
+| `CF_HTML_SETTLE_MAX` | `1.2` | Maximum seconds `/html` waits for the DOM to stabilise. |
 | `CF_FETCH_MAX_BYTES` | `52428800` | Largest response `/fetch` returns (50 MB). |
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
 | `PORT` | `8000` | Port for the server and the CLI default / Docker healthcheck. |

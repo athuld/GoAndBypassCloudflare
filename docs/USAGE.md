@@ -24,7 +24,27 @@ go build -o goandbypasscloudflare ./cmd/goandbypasscloudflare
 ./goandbypasscloudflare --browsers 3
 ```
 
-`--headless` runs Brave without a window (Cloudflare may detect it), `--enable-cache` turns on cookie and mirror-session caching, and `--auth-token` requires the token on every request. Brave is auto-detected from standard Linux/macOS locations; set `CF_BROWSER_PATH` to use a different binary.
+`--headless` runs the browser without a window (Cloudflare may detect headless mode), `--enable-cache` turns on cookie and mirror-session caching, and `--auth-token` requires the token on every request. Camoufox is the default and auto-detected; set `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` to pick a specific binary. CloakBrowser/Chromium remain available as explicit overrides.
+
+### Docker with Camoufox
+
+The Docker image bundles Camoufox and runs it through the embedded Go Juggler bridge with per-request proxies, cookies and Turnstile support. To use a local Camoufox build instead, mount a directory containing the executable (`camoufox-bin` or `camoucat-bin`) and its resources over `/opt/camoufox`:
+
+```bash
+CAMOUFOX_DIR="$HOME/.cache/camoufox" \
+  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d --build
+```
+
+Without Docker, point `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` at the Camoufox executable; if it is in the standard Camoufox cache it is detected automatically.
+
+### Docker with CloakBrowser
+
+Mount an extracted CloakBrowser build directory (containing `chrome` and its resource files) over `/opt/cloakbrowser` and select it with the provided override:
+
+```bash
+CLOAKBROWSER_DIR=/path/to/chromium-159.0.8154.58.1-pro \
+  docker compose -f docker-compose.yml -f docker-compose.cloak.yml up -d --build
+```
 
 ## Authentication
 
@@ -116,7 +136,9 @@ Supported methods: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS. Headers:
 - `x-proxy` — optional proxy URL
 - `x-bypass-cache` — `true`/`1`/`yes`/`on` to invalidate cached cookies and solve again
 
-The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cloudflare cookies win on name conflicts), forces the cleared user agent, adds Chrome default headers where missing, strips `x-hostname`, `x-proxy`, `x-bypass-cache`, `x-auth-token` and `Host`, and sends the request with a Chrome TLS fingerprint. Redirects are not followed. Responses keep the upstream status and headers (with `content-encoding: identity` and a corrected `content-length`) and add:
+On a cookie cache miss or `x-bypass-cache`, the browser first visits the target URL to clear Cloudflare (just like a normal challenge page visit); the mirrored request itself is then sent with its original method, headers and body through the browser-matched TLS client (httpcloak Firefox fingerprint for Camoufox, Chrome for Chromium-family overrides). Cached cookies skip the browser visit.
+
+The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cloudflare cookies win on name conflicts), forces the cleared user agent, adds browser-matched default headers where missing, strips `x-hostname`, `x-proxy`, `x-bypass-cache`, `x-auth-token` and `Host`, and sends the request with a matching TLS/HTTP2 fingerprint (`CF_TLS_PROFILE` overrides the automatic preset). Redirects are not followed. Responses keep the upstream status and headers (with `content-encoding: identity` and a corrected `content-length`) and add:
 
 - `x-cf-bypasser-version: 3.0.0`
 - `x-processing-time-ms`
@@ -143,6 +165,27 @@ curl http://localhost:8000/browsers
 }
 ```
 
+## Request tracing and logs
+
+Every request receives a trace ID, echoed in the `X-Request-ID` response header. Send your own `X-Request-ID` header (letters, digits, `-`, `_`, `.`, `:` up to 128 characters) to correlate logs with an upstream service; invalid values are replaced with a generated ID.
+
+```bash
+curl -H "X-Request-ID: order-42" "http://localhost:8000/cookies?url=https://example.com"
+grep 'order-42' server.log
+```
+
+Structured key=value logs go to stderr and include `request started` / `request completed` events (method, path, redacted query, status, duration, response size), cache hits and stores, proxy/relay setup, browser acquire and job phases, challenge polling, Turnstile progress, mirror cookies, retries and mirror responses. Each line carries `trace_id`. Increase detail with `--log-level debug` or `CF_LOG_LEVEL=debug`. Proxy passwords, auth tokens, cookie values and sensitive query parameters such as `token`, `api_key`, `secret` and `password` are redacted.
+
+## Health check
+
+`GET /health` is public (no `x-auth-token` required) and returns:
+
+```json
+{"status":"ok"}
+```
+
+The Docker healthcheck and `goandbypasscloudflare healthcheck` subcommand use this route.
+
 ## API docs
 
 `/openapi.json`, `/docs` (Swagger UI) and `/redoc` are served by the Go binary and protected by `CF_AUTH_TOKEN` like every other route.
@@ -154,7 +197,7 @@ import goandbypasscloudflare "github.com/athuld/GoAndBypassCloudflare"
 
 cfg := goandbypasscloudflare.DefaultConfig()
 cfg.BrowserCount = 3
-cfg.BrowserPath = "/usr/bin/brave-browser"
+cfg.BrowserPath = "/home/user/.cache/camoufox/camoufox-bin"
 cfg.CacheEnabled = true
 
 b, err := goandbypasscloudflare.NewCFBypasser(cfg)

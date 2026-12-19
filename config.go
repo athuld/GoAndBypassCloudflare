@@ -1,6 +1,7 @@
 package goandbypasscloudflare
 
 import (
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -40,6 +41,9 @@ type Config struct {
 	AuthToken        string
 	MirrorTimeout    time.Duration
 	DownloadTimeout  time.Duration
+	LogLevel         string
+	Logger           *slog.Logger
+	TLSProfile       string
 }
 
 // DefaultConfig reads CF_* environment variables and applies defaults.
@@ -73,6 +77,8 @@ func DefaultConfig() Config {
 		AuthToken:        os.Getenv("CF_AUTH_TOKEN"),
 		MirrorTimeout:    30 * time.Second,
 		DownloadTimeout:  60 * time.Second,
+		LogLevel:         envStr("CF_LOG_LEVEL", "info"),
+		TLSProfile:       envStr("CF_TLS_PROFILE", ""),
 	}
 }
 
@@ -122,6 +128,22 @@ func chromeHeaders(locale string) [][2]string {
 		{"Accept-Encoding", "gzip, deflate, br, zstd"},
 		{"Connection", "keep-alive"},
 		{"Upgrade-Insecure-Requests", "1"},
+		{"Cache-Control", "max-age=0"},
+	}
+}
+
+func firefoxHeaders(locale string) [][2]string {
+	return [][2]string{
+		{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+		{"Accept-Language", AcceptLanguage(locale)},
+		{"Accept-Encoding", "gzip, deflate, br, zstd"},
+		{"Upgrade-Insecure-Requests", "1"},
+		{"Sec-Fetch-Dest", "document"},
+		{"Sec-Fetch-Mode", "navigate"},
+		{"Sec-Fetch-Site", "none"},
+		{"Sec-Fetch-User", "?1"},
+		{"Priority", "u=0, i"},
+		{"TE", "trailers"},
 		{"Cache-Control", "max-age=0"},
 	}
 }

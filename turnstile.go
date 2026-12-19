@@ -115,7 +115,7 @@ func turnstileFallbackJS(sitekey, action, cdata, pagedata string) string {
 		const s = document.createElement('script');
 		s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=initTurnstileFallback';
 		s.async = true; s.defer = true; document.head.appendChild(s);
-	})();`
+	})()`
 	return js
 }
 
@@ -133,62 +133,78 @@ func InjectAndSolveTurnstile(ctx context.Context, p *Page, cfg Config, req Turns
 		timeout = 30 * time.Second
 	}
 	html := RenderTurnstileHTML(req.SiteKey, req.Action, req.CData, req.PageData)
-	origin := strings.TrimRight(originOf(req.URL), "/")
 	conn := p.browser.conn
+	fulfilled := atomic.Bool{}
+	eval := p.Eval
+	evalString := p.EvalString
+	if p.browser.kind == browserKindCamoufox {
+		eval = p.EvalMainWorld
+		evalString = func(ctx context.Context, expression string) (string, error) {
+			raw, err := p.EvalMainWorld(ctx, expression)
+			if err != nil {
+				return "", err
+			}
+			return rawJSONString(raw)
+		}
+	}
 
-	events, cancelSub := conn.subscribe(p.sessionID, "Fetch.requestPaused")
-	defer cancelSub()
-	var fulfilled atomic.Bool
-	handlerCtx, stopHandler := context.WithCancel(ctx)
-	defer stopHandler()
-	go func() {
-		for {
-			select {
-			case <-handlerCtx.Done():
-				return
-			case <-events.done:
-				return
-			case raw := <-events.ch:
-				var ev struct {
-					RequestID    string `json:"requestId"`
-					ResourceType string `json:"resourceType"`
-					Request      struct {
-						URL string `json:"url"`
-					} `json:"request"`
-				}
-				if json.Unmarshal(raw, &ev) != nil || ev.RequestID == "" {
-					continue
-				}
-				u := ev.Request.URL
-				isDoc := ev.ResourceType == "Document"
-				matches := isDoc && strings.HasPrefix(strings.TrimRight(u, "/"), origin) && !strings.Contains(u, "challenges.cloudflare.com")
-				if matches {
-					fulfilled.Store(true)
-					_ = conn.CallCtx(handlerCtx, p.sessionID, "Fetch.fulfillRequest", map[string]any{
-						"requestId": ev.RequestID, "responseCode": 200,
-						"responseHeaders": []map[string]string{
-							{"name": "Content-Type", "value": "text/html; charset=utf-8"},
-							{"name": "Cache-Control", "value": "no-cache, no-store, must-revalidate"},
-						},
-						"body": base64.StdEncoding.EncodeToString([]byte(html)),
-					}, nil)
-				} else {
-					_ = conn.CallCtx(handlerCtx, p.sessionID, "Fetch.continueRequest", map[string]any{"requestId": ev.RequestID}, nil)
+	// Camoufox's Juggler bridge does not forward Fetch interception reliably, so
+	// it uses the widget-page fallback path directly after navigation.
+	if p.browser.kind != browserKindCamoufox {
+		origin := strings.TrimRight(originOf(req.URL), "/")
+		events, cancelSub := conn.subscribe(p.sessionID, "Fetch.requestPaused")
+		defer cancelSub()
+		handlerCtx, stopHandler := context.WithCancel(ctx)
+		defer stopHandler()
+		go func() {
+			for {
+				select {
+				case <-handlerCtx.Done():
+					return
+				case <-events.done:
+					return
+				case raw := <-events.ch:
+					var ev struct {
+						RequestID    string `json:"requestId"`
+						ResourceType string `json:"resourceType"`
+						Request      struct {
+							URL string `json:"url"`
+						} `json:"request"`
+					}
+					if json.Unmarshal(raw, &ev) != nil || ev.RequestID == "" {
+						continue
+					}
+					u := ev.Request.URL
+					isDoc := ev.ResourceType == "Document"
+					matches := isDoc && strings.HasPrefix(strings.TrimRight(u, "/"), origin) && !strings.Contains(u, "challenges.cloudflare.com")
+					if matches {
+						fulfilled.Store(true)
+						_ = conn.CallCtx(handlerCtx, p.sessionID, "Fetch.fulfillRequest", map[string]any{
+							"requestId": ev.RequestID, "responseCode": 200,
+							"responseHeaders": []map[string]string{
+								{"name": "Content-Type", "value": "text/html; charset=utf-8"},
+								{"name": "Cache-Control", "value": "no-cache, no-store, must-revalidate"},
+							},
+							"body": base64.StdEncoding.EncodeToString([]byte(html)),
+						}, nil)
+					} else {
+						_ = conn.CallCtx(handlerCtx, p.sessionID, "Fetch.continueRequest", map[string]any{"requestId": ev.RequestID}, nil)
+					}
 				}
 			}
+		}()
+		if err := p.call(ctx, "Fetch.enable", map[string]any{
+			"patterns": []map[string]any{{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}},
+		}, nil); err != nil {
+			return fail(err.Error())
 		}
-	}()
-	if err := p.call(ctx, "Fetch.enable", map[string]any{
-		"patterns": []map[string]any{{"urlPattern": "*", "resourceType": "Document", "requestStage": "Request"}},
-	}, nil); err != nil {
-		return fail(err.Error())
+		defer func() {
+			stopHandler()
+			dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer dcancel()
+			_ = conn.CallCtx(dctx, p.sessionID, "Fetch.disable", nil, nil)
+		}()
 	}
-	defer func() {
-		stopHandler()
-		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer dcancel()
-		_ = conn.CallCtx(dctx, p.sessionID, "Fetch.disable", nil, nil)
-	}()
 
 	navTimeout := timeout
 	if navTimeout > 30*time.Second {
@@ -199,13 +215,12 @@ func InjectAndSolveTurnstile(ctx context.Context, p *Page, cfg Config, req Turns
 	}
 	_ = p.Navigate(ctx, req.URL, navTimeout)
 
-	if !fulfilled.Load() {
-		rendered, err := p.EvalString(ctx, "String(Boolean(window.turnstileRendered || window.turnstileToken))")
+	if p.browser.kind == browserKindCamoufox || !fulfilled.Load() {
+		rendered, err := evalString(ctx, "String(Boolean(window.turnstileRendered || window.turnstileToken))")
 		if err != nil || rendered != "true" {
-			_, _ = p.Eval(ctx, turnstileFallbackJS(req.SiteKey, req.Action, req.CData, req.PageData))
+			_, _ = eval(ctx, turnstileFallbackJS(req.SiteKey, req.Action, req.CData, req.PageData))
 		}
 	}
-
 	deadline := start.Add(timeout)
 	poll := cfg.TurnstilePoll
 	if poll <= 0 {
@@ -217,14 +232,14 @@ func InjectAndSolveTurnstile(ctx context.Context, p *Page, cfg Config, req Turns
 	}
 	var nextClick time.Time
 	for time.Now().Before(deadline) {
-		raw, err := p.Eval(ctx, "window.turnstileToken")
+		raw, err := eval(ctx, "window.turnstileToken")
 		if err == nil {
 			var token string
 			if json.Unmarshal(raw, &token) == nil && token != "" {
 				return TurnstileResult{Success: true, Token: token, ElapsedSeconds: time.Since(start).Seconds()}
 			}
 		}
-		rawErr, err := p.Eval(ctx, "window.turnstileError")
+		rawErr, err := eval(ctx, "window.turnstileError")
 		if err == nil {
 			var tErr string
 			if json.Unmarshal(rawErr, &tErr) == nil && tErr != "" {

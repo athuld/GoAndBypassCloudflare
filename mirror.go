@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -48,16 +48,30 @@ type mirrorDoer interface {
 	Close()
 }
 
+type releasingDoer struct {
+	mirrorDoer
+	release func()
+}
+
+func (d *releasingDoer) Close() {
+	d.mirrorDoer.Close()
+	if d.release != nil {
+		d.release()
+	}
+}
+
 type mirrorSession struct {
 	key string
 	do  mirrorDoer
 }
 
-// RequestMirror replays requests with browser-derived cookies and a Chrome TLS fingerprint.
+// RequestMirror replays requests with browser-derived cookies and a browser-matched TLS fingerprint.
 type RequestMirror struct {
 	bypasser BypassService
 	cfg      Config
-	logger   *log.Logger
+	preset   string
+	logger   *slog.Logger
+	relays   *RelayRegistry
 
 	mu       sync.Mutex
 	order    *list.List
@@ -70,26 +84,45 @@ func NewRequestMirror(cfg Config, bypasser BypassService) *RequestMirror {
 	m := &RequestMirror{
 		bypasser: bypasser,
 		cfg:      cfg,
-		logger:   log.Default(),
+		preset:   tlsPresetForConfig(cfg),
+		logger:   resolveLogger(cfg),
+		relays:   NewRelayRegistry(),
 		order:    list.New(),
 		sessions: map[string]*list.Element{},
 	}
+	m.relays.logger = m.logger
 	timeout := cfg.MirrorTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	m.factory = func(proxy string) (mirrorDoer, error) {
-		return newMirrorHTTPClient(proxy, timeout)
+		targetProxy := proxy
+		var release func()
+		if proxy != "" && needsRelay(proxy) {
+			relayURL, err := m.relays.Acquire(proxy)
+			if err != nil {
+				return nil, err
+			}
+			targetProxy = relayURL
+			release = func() { m.relays.Release(proxy) }
+		}
+		client, err := newMirrorHTTPClient(targetProxy, timeout, m.preset)
+		if err != nil {
+			if release != nil {
+				release()
+			}
+			return nil, err
+		}
+		if release != nil {
+			return &releasingDoer{mirrorDoer: client, release: release}, nil
+		}
+		return client, nil
 	}
 	return m
 }
 
-func newMirrorHTTPClient(proxy string, timeout time.Duration) (mirrorDoer, error) {
-	client, err := newHTTPClient(proxy, timeout, false)
-	if err != nil {
-		return nil, err
-	}
-	return client, nil
+func newMirrorHTTPClient(proxy string, timeout time.Duration, preset string) (mirrorDoer, error) {
+	return newHTTPClientWithPreset(proxy, timeout, false, preset)
 }
 
 // MergeCookies merges client cookies with Cloudflare cookies, with CF values taking priority.
@@ -147,10 +180,10 @@ func stripMirrorHeaders(headers http.Header) http.Header {
 
 // PrepareMirrorHeaders builds the upstream header set for a mirrored request.
 func PrepareMirrorHeaders(headers http.Header, cfData *BrowserData) http.Header {
-	return prepareMirrorHeaders(headers, cfData, "en-US")
+	return prepareMirrorHeaders(headers, cfData, "en-US", "firefox-latest")
 }
 
-func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale string) http.Header {
+func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale string, preset ...string) http.Header {
 	clean := stripMirrorHeaders(headers)
 	clean.Set("User-Agent", cfData.UserAgent)
 	clean.Del("Host")
@@ -163,7 +196,15 @@ func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale strin
 	if locale == "" {
 		locale = "en-US"
 	}
-	for _, pair := range chromeHeaders(locale) {
+	profile := "firefox-latest"
+	if len(preset) > 0 && preset[0] != "" {
+		profile = preset[0]
+	}
+	headerSet := chromeHeaders(locale)
+	if strings.HasPrefix(strings.ToLower(profile), "firefox") {
+		headerSet = firefoxHeaders(locale)
+	}
+	for _, pair := range headerSet {
 		if clean.Get(pair[0]) == "" {
 			clean.Set(pair[0], pair[1])
 		}
@@ -265,12 +306,15 @@ func (m *RequestMirror) Cleanup() {
 	for _, entry := range elems {
 		safeClose(entry.do)
 	}
+	if m.relays != nil {
+		m.relays.CloseAll()
+	}
 }
 
 func safeClose(s mirrorDoer) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("goandbypasscloudflare: error closing mirror session: %v", r)
+			slog.Default().Warn("mirror session close failed", "error", fmt.Sprint(r))
 		}
 	}()
 	s.Close()
@@ -296,10 +340,25 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 	if method == "" {
 		method = http.MethodGet
 	}
+	start := time.Now()
+	proxyLabel := safeProxyForLog(input.Proxy)
+	m.log(ctx, slog.LevelInfo, "mirror job started", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "query", sanitizeQuery(input.QueryString), "proxy", proxyLabel, "bypass_cache", input.BypassCache, "max_retries", maxRetries)
 	reuse := m.bypasser.CacheEnabled()
 	var lastErr error
+	logFinalError := func() {
+		if lastErr == nil {
+			lastErr = errors.New("mirror request failed")
+		}
+		level := slog.LevelError
+		if isDeterministicErr(lastErr) {
+			level = slog.LevelWarn
+		}
+		m.log(ctx, level, "mirror job failed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "proxy", proxyLabel, "duration_ms", time.Since(start).Milliseconds(), "error", safeErrorForLog(lastErr))
+	}
 	for attempt := 0; attempt <= maxRetries; attempt++ {
+		attemptStart := time.Now()
 		targetURL := buildTargetURL(input.Hostname, input.Path, input.QueryString)
+		m.log(ctx, slog.LevelDebug, "mirror attempt started", "attempt", attempt+1, "max_attempts", maxRetries+1, "method", method, "target", sanitizeURLForLog(targetURL), "proxy", proxyLabel)
 		if input.BypassCache {
 			m.bypasser.InvalidateCookies(targetURL, input.Proxy)
 		}
@@ -307,21 +366,28 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		if err != nil {
 			lastErr = err
 			if isDeterministicErr(err) {
+				logFinalError()
 				return nil, err
 			}
+			m.log(ctx, slog.LevelWarn, "mirror cookie generation error", "attempt", attempt+1, "hostname", input.Hostname, "error", safeErrorForLog(err), "retry", attempt < maxRetries)
 			if attempt < maxRetries && !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
 		if cfData == nil {
 			lastErr = errors.New("Failed to get Cloudflare clearance cookies")
+			m.log(ctx, slog.LevelWarn, "mirror cookie generation returned no cookies", "attempt", attempt+1, "hostname", input.Hostname, "retry", attempt < maxRetries)
 			if attempt < maxRetries && !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
-		prepared := prepareMirrorHeaders(input.Headers, cfData, m.cfg.Locale)
+		prepared := prepareMirrorHeaders(input.Headers, cfData, m.cfg.Locale, m.preset)
 		var session mirrorDoer
 		if reuse {
 			session, _, err = m.getSession(input.Hostname, input.Proxy)
@@ -330,8 +396,11 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		}
 		if err != nil {
 			lastErr = err
+			m.log(ctx, slog.LevelWarn, "mirror session setup failed", "attempt", attempt+1, "hostname", input.Hostname, "reuse_session", reuse, "error", safeErrorForLog(err), "retry", attempt < maxRetries)
 			if attempt < maxRetries && !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
@@ -340,7 +409,10 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			if !reuse {
 				safeClose(session)
 			}
-			return nil, &DeterministicError{Err: reqErr}
+			detErr := &DeterministicError{Err: reqErr}
+			lastErr = detErr
+			m.log(ctx, slog.LevelWarn, "mirror request construction failed", "attempt", attempt+1, "hostname", input.Hostname, "error", safeErrorForLog(reqErr))
+			return nil, detErr
 		}
 		req.Header = toFHTTPHeader(prepared)
 		resp, doErr := session.Do(req)
@@ -349,11 +421,16 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		}
 		if doErr != nil {
 			if isDeterministicErr(doErr) {
+				lastErr = doErr
+				logFinalError()
 				return nil, doErr
 			}
 			lastErr = doErr
+			m.log(ctx, slog.LevelWarn, "mirror transport error", "attempt", attempt+1, "hostname", input.Hostname, "error", safeErrorForLog(doErr), "retry", attempt < maxRetries)
 			if attempt < maxRetries && !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
@@ -361,29 +438,39 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		resp.Body.Close()
 		if readErr != nil {
 			if isDeterministicErr(readErr) {
+				lastErr = readErr
+				logFinalError()
 				return nil, readErr
 			}
 			lastErr = readErr
+			m.log(ctx, slog.LevelWarn, "mirror response read failed", "attempt", attempt+1, "hostname", input.Hostname, "error", safeErrorForLog(readErr), "retry", attempt < maxRetries)
 			if attempt < maxRetries && !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
 		if resp.StatusCode == http.StatusForbidden && attempt < maxRetries {
 			m.bypasser.InvalidateCookies(targetURL, input.Proxy)
-			m.logf("Got 403 Forbidden from %s, invalidating cache and retrying...", input.Hostname)
+			m.log(ctx, slog.LevelWarn, "mirror received 403; invalidating cookies and retrying", "attempt", attempt+1, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "retry_delay_ms", delay.Milliseconds())
 			if !m.sleep(ctx, delay) {
-				return nil, ctx.Err()
+				lastErr = ctx.Err()
+				logFinalError()
+				return nil, lastErr
 			}
 			continue
 		}
 		body = decodeBody(body, resp.Header.Get("Content-Encoding"))
+		m.log(ctx, slog.LevelInfo, "mirror job completed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "response_bytes", len(body), "attempt", attempt+1, "reuse_session", reuse, "duration_ms", time.Since(start).Milliseconds())
+		_ = attemptStart
 		return &MirrorResponse{
 			StatusCode: resp.StatusCode,
 			Headers:    sanitizeResponseHeaders(resp.Header, len(body)),
 			Body:       body,
 		}, nil
 	}
+	logFinalError()
 	if lastErr == nil {
 		lastErr = errors.New("mirror request failed")
 	}
@@ -406,6 +493,6 @@ func (m *RequestMirror) sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (m *RequestMirror) logf(format string, args ...any) {
-	m.logger.Printf("goandbypasscloudflare: "+format, args...)
+func (m *RequestMirror) log(ctx context.Context, level slog.Level, msg string, args ...any) {
+	traced(m.logger, ctx).Log(ctx, level, msg, args...)
 }

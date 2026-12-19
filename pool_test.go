@@ -38,20 +38,20 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 	}
 }
 
-func TestBrowserArgsAndFindBrave(t *testing.T) {
+func TestBrowserArgsAndExplicitBrowser(t *testing.T) {
 	args := browserArgs("en-US")
 	joined := strings.Join(args, "\n")
 	for _, want := range []string{
 		"--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--lang=en-US", "--accept-lang=en-US,en",
-		"MAP brave.com ~NOTFOUND", "MAP *.brave.com ~NOTFOUND",
-		"MAP bravesoftware.com ~NOTFOUND", "MAP *.bravesoftware.com ~NOTFOUND",
-		"MAP brave.software ~NOTFOUND", "MAP *.brave.software ~NOTFOUND",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("browser args missing %q", want)
 		}
+	}
+	if strings.Contains(joined, "host-resolver-rules") || strings.Contains(joined, "MAP ") {
+		t.Errorf("unexpected browser args: %v", args)
 	}
 	if strings.Contains(joined, "pref") || strings.Contains(joined, "eager") {
 		t.Errorf("unexpected args: %v", args)
@@ -65,20 +65,17 @@ func TestBrowserArgsAndFindBrave(t *testing.T) {
 		t.Fatal("AcceptLanguage mismatch")
 	}
 
-	_, err := FindBrave(filepath.Join(t.TempDir(), "missing-brave"))
+	_, _, err := FindBrowser(filepath.Join(t.TempDir(), "missing-browser"))
 	if err == nil || !strings.Contains(err.Error(), "CF_BROWSER_PATH does not exist") {
 		t.Fatalf("unexpected explicit missing error: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "brave")
+	bin := filepath.Join(t.TempDir(), "chromium")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := FindBrave(bin)
-	if err != nil || got != bin {
-		t.Fatalf("FindBrave(explicit) = %q, %v", got, err)
-	}
-	if _, err := FindBrave(""); err != nil {
-		t.Logf("no system Brave installed: %v", err)
+	got, kind, err := FindBrowser(bin)
+	if err != nil || got != bin || kind != browserKindChromium {
+		t.Fatalf("FindBrowser(explicit) = %q, %q, %v", got, kind, err)
 	}
 }
 
@@ -385,5 +382,101 @@ func TestPoolRestartStopsAfterStop(t *testing.T) {
 	}
 	if p.Stats().Available != 0 {
 		t.Fatal("stopped pool should not become available")
+	}
+}
+
+func TestFindBrowserCloakBrowserSupport(t *testing.T) {
+	t.Setenv("CLOAKBROWSER_BINARY_PATH", "")
+	t.Setenv("CAMOUFOX_BINARY_PATH", "")
+	t.Setenv("CAMOUFOX_EXECUTABLE", "")
+	t.Setenv("CAMOUFOX_INSTALL_DIR", "")
+	t.Setenv("CAMOUFOX_CACHE_DIR", t.TempDir())
+	explicit := filepath.Join(t.TempDir(), "chromium")
+	if err := os.WriteFile(explicit, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	oldDir := filepath.Join(cache, "chromium-145.0.0.0-pro")
+	newDir := filepath.Join(cache, "chromium-159.0.8154.58.1-pro")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, cloakExecutableRel()), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLOAKBROWSER_CACHE_DIR", cache)
+
+	path, kind, err := FindBrowser("")
+	if err != nil || path != filepath.Join(newDir, cloakExecutableRel()) || kind != browserKindCloak {
+		t.Fatalf("cache detection = %q, %q, %v", path, kind, err)
+	}
+	path, kind, err = FindBrowser(explicit)
+	if err != nil || path != explicit || kind != browserKindChromium {
+		t.Fatalf("explicit detection = %q, %q, %v", path, kind, err)
+	}
+	if _, _, err := FindBrowser(filepath.Join(t.TempDir(), "missing")); err == nil || !strings.Contains(err.Error(), "CF_BROWSER_PATH does not exist") {
+		t.Fatalf("missing explicit error = %v", err)
+	}
+
+	envBin := filepath.Join(t.TempDir(), "chrome")
+	if err := os.WriteFile(envBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOAKBROWSER_BINARY_PATH", envBin)
+	path, kind, err = FindBrowser("")
+	if err != nil || path != envBin || kind != browserKindCloak {
+		t.Fatalf("CLOAKBROWSER_BINARY_PATH detection = %q, %q, %v", path, kind, err)
+	}
+	t.Setenv("CLOAKBROWSER_BINARY_PATH", filepath.Join(t.TempDir(), "absent"))
+	if _, _, err := FindBrowser(""); err == nil || !strings.Contains(err.Error(), "CLOAKBROWSER_BINARY_PATH does not exist") {
+		t.Fatalf("missing CLOAKBROWSER_BINARY_PATH error = %v", err)
+	}
+
+	cloakArgs := strings.Join(browserArgsForKind(browserKindCloak, "en-US"), "\n")
+	if strings.Contains(cloakArgs, "host-resolver-rules") {
+		t.Fatalf("cloak args should not include resolver rules: %s", cloakArgs)
+	}
+	for _, want := range []string{"--no-first-run", "--disable-dev-shm-usage", "--lang=en-US", "--accept-lang=en-US,en", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"} {
+		if !strings.Contains(cloakArgs, want) {
+			t.Errorf("cloak args missing %q", want)
+		}
+	}
+}
+
+func TestFindBrowserCamoufoxSupport(t *testing.T) {
+	t.Setenv("CLOAKBROWSER_BINARY_PATH", "")
+	t.Setenv("CAMOUFOX_BINARY_PATH", "")
+	t.Setenv("CAMOUFOX_EXECUTABLE", "")
+	t.Setenv("CAMOUFOX_INSTALL_DIR", "")
+	cache := t.TempDir()
+	exe := filepath.Join(cache, "camoufox-bin")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAMOUFOX_CACHE_DIR", cache)
+	path, kind, err := FindBrowser("")
+	if err != nil || path != exe || kind != browserKindCamoufox {
+		t.Fatalf("camoufox cache detection = %q, %q, %v", path, kind, err)
+	}
+	envExe := filepath.Join(t.TempDir(), "custom-camoucat")
+	if err := os.WriteFile(envExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CAMOUFOX_BINARY_PATH", envExe)
+	path, kind, err = FindBrowser("")
+	if err != nil || path != envExe || kind != browserKindCamoufox {
+		t.Fatalf("camoufox env detection = %q, %q, %v", path, kind, err)
+	}
+	t.Setenv("CAMOUFOX_BINARY_PATH", filepath.Join(t.TempDir(), "missing"))
+	if _, _, err := FindBrowser(""); err == nil || !strings.Contains(err.Error(), "CAMOUFOX_BINARY_PATH does not exist") {
+		t.Fatalf("missing CAMOUFOX_BINARY_PATH error = %v", err)
+	}
+	if kind := detectBrowserKind("/home/user/.cache/camoufox/camoufox-bin"); kind != browserKindCamoufox {
+		t.Fatalf("camoufox kind = %q", kind)
+	}
+	if kind := detectBrowserKind("/usr/lib/chromium-browser/chrome"); kind == browserKindCamoufox {
+		t.Fatalf("chromium-browser misdetected as camoufox")
 	}
 }

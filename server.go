@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -57,7 +57,7 @@ type Server struct {
 	bypasser     BypassService
 	mirror       MirrorService
 	ownsBypasser bool
-	logger       *log.Logger
+	logger       *slog.Logger
 	openapi      []byte
 }
 
@@ -67,7 +67,7 @@ func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server
 		cfg:      cfg,
 		bypasser: bypasser,
 		mirror:   mirror,
-		logger:   log.Default(),
+		logger:   resolveLogger(cfg),
 	}
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = ""
@@ -104,19 +104,23 @@ func (s *Server) Start(ctx context.Context, addr string) error {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		s.log(ctx, slog.LevelError, "http server listen failed", "addr", addr, "error", safeErrorForLog(err))
 		s.cleanup()
 		return err
 	}
+	s.log(ctx, slog.LevelInfo, "http server listening", "addr", ln.Addr().String(), "browsers", s.cfg.BrowserCount)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- s.app.Listener(ln) }()
 	select {
 	case <-ctx.Done():
+		s.log(ctx, slog.LevelInfo, "http server shutting down", "addr", ln.Addr().String())
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_ = s.app.ShutdownWithContext(shutdownCtx)
 		cancel()
 		s.cleanup()
 		return nil
 	case err := <-serveErr:
+		s.log(ctx, slog.LevelError, "http server stopped unexpectedly", "error", safeErrorForLog(err))
 		s.cleanup()
 		return err
 	}
@@ -140,6 +144,72 @@ func Start(ctx context.Context, cfg Config, addr string) error {
 	return server.Start(ctx, addr)
 }
 
+func (s *Server) log(ctx context.Context, level slog.Level, msg string, args ...any) {
+	traced(s.logger, ctx).Log(ctx, level, msg, args...)
+}
+
+func (s *Server) traceMiddleware(c *fiber.Ctx) error {
+	start := time.Now()
+	traceID := normalizeTraceID(string(c.Request().Header.Peek("X-Request-ID")))
+	if traceID == "" {
+		traceID = newTraceID()
+	}
+	c.Set("X-Request-ID", traceID)
+	ctx := WithTraceID(c.UserContext(), traceID)
+	c.SetUserContext(ctx)
+
+	method := c.Method()
+	path := truncateLogValue(c.Path(), 1024)
+	query := sanitizeQuery(string(c.Request().URI().QueryString()))
+	ip := c.IP()
+	targetHost := ""
+	if rawHost := headerValue(c, "x-hostname"); rawHost != "" {
+		targetHost = normalizeHostname(rawHost)
+	}
+	startAttrs := []any{"method", method, "path", path, "query", query, "ip", ip}
+	if targetHost != "" {
+		startAttrs = append(startAttrs, "target_host", truncateLogValue(targetHost, 255))
+	}
+	s.log(ctx, slog.LevelDebug, "request started", startAttrs...)
+
+	err := c.Next()
+	status := c.Response().StatusCode()
+	if err != nil {
+		status = http.StatusInternalServerError
+		var fe *fiber.Error
+		if errors.As(err, &fe) {
+			status = fe.Code
+		}
+	}
+	attrs := []any{
+		"method", method,
+		"path", path,
+		"query", query,
+		"status", status,
+		"duration_ms", time.Since(start).Milliseconds(),
+		"ip", ip,
+		"response_bytes", len(c.Response().Body()),
+	}
+	if targetHost != "" {
+		attrs = append(attrs, "target_host", truncateLogValue(targetHost, 255))
+	}
+	if ua := string(c.Request().Header.UserAgent()); ua != "" {
+		attrs = append(attrs, "user_agent", truncateLogValue(ua, 256))
+	}
+	if err != nil {
+		attrs = append(attrs, "error", safeErrorForLog(err))
+	}
+	level := slog.LevelInfo
+	switch {
+	case status >= 500:
+		level = slog.LevelError
+	case status >= 400:
+		level = slog.LevelWarn
+	}
+	s.log(ctx, level, "request completed", attrs...)
+	return err
+}
+
 func (s *Server) buildApp() {
 	s.app = fiber.New(fiber.Config{
 		DisableStartupMessage: true,
@@ -150,10 +220,13 @@ func (s *Server) buildApp() {
 			if errors.As(err, &fe) {
 				code = fe.Code
 			}
+			s.log(c.UserContext(), slog.LevelError, "unhandled request error", "error", safeErrorForLog(err), "status", code)
 			return c.Status(code).JSON(fiber.Map{"detail": msgInternalError})
 		},
 	})
+	s.app.Use(s.traceMiddleware)
 	s.app.Use(s.middleware)
+	s.app.Get("/health", s.handleHealth)
 	s.app.Get("/cookies", s.handleCookies)
 	s.app.Get("/html", s.handleHTML)
 	s.app.Get("/fetch", s.handleFetch)
@@ -196,6 +269,11 @@ func (s *Server) middleware(c *fiber.Ctx) error {
 		c.Set("Access-Control-Allow-Origin", allowOrigin)
 		c.Set("Access-Control-Allow-Credentials", "true")
 		c.Set("Vary", "Origin")
+	}
+	// Health checks are public so container orchestrators can probe liveness
+	// without credentials.
+	if c.Method() == http.MethodGet && c.Path() == "/health" {
+		return c.Next()
 	}
 	if s.cfg.AuthToken != "" {
 		given := string(c.Request().Header.Peek("x-auth-token"))
@@ -294,6 +372,10 @@ func parseCommonQuery(c *fiber.Ctx) (commonQuery, bool) {
 	return q, true
 }
 
+func (s *Server) handleHealth(c *fiber.Ctx) error {
+	return c.Status(http.StatusOK).JSON(fiber.Map{"status": "ok"})
+}
+
 func (s *Server) handleCookies(c *fiber.Ctx) error {
 	q, ok := parseCommonQuery(c)
 	if !ok {
@@ -303,19 +385,22 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 		return s.mirrorFromRoute(c)
 	}
 	start := time.Now()
-	data, err := s.bypasser.GetOrGenerateCookies(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	ctx := c.UserContext()
+	s.log(ctx, slog.LevelDebug, "cookies request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "retries", q.retries)
+	data, err := s.bypasser.GetOrGenerateCookies(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
-		s.logger.Printf("goandbypasscloudflare: error getting cookies: %v", err)
+		s.log(ctx, slog.LevelError, "cookies request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
 	if data == nil {
+		s.log(ctx, slog.LevelWarn, "cookies request unsuccessful", "url", sanitizeURLForLog(q.url), "reason", "bypass_failed", "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgBypassFailed)
 	}
 	cookies := data.Cookies
 	if cookies == nil {
 		cookies = map[string]string{}
 	}
-	s.logger.Printf("goandbypasscloudflare: generated %d cookies in %dms", len(cookies), time.Since(start).Milliseconds())
+	s.log(ctx, slog.LevelInfo, "cookies generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "cookies_count", len(cookies), "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{"cookies": cookies, "user_agent": data.UserAgent})
 }
 
@@ -328,15 +413,19 @@ func (s *Server) handleHTML(c *fiber.Ctx) error {
 		return s.mirrorFromRoute(c)
 	}
 	start := time.Now()
-	data, err := s.bypasser.GetOrGenerateHTML(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	ctx := c.UserContext()
+	s.log(ctx, slog.LevelDebug, "html request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "retries", q.retries)
+	data, err := s.bypasser.GetOrGenerateHTML(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
-		s.logger.Printf("goandbypasscloudflare: error getting HTML: %v", err)
+		s.log(ctx, slog.LevelError, "html request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
 	if data == nil {
+		s.log(ctx, slog.LevelWarn, "html request unsuccessful", "url", sanitizeURLForLog(q.url), "reason", "bypass_failed", "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgBypassFailed)
 	}
 	elapsed := time.Since(start).Milliseconds()
+	s.log(ctx, slog.LevelInfo, "html generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "bytes", len(data.HTML), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
 	c.Set("Content-Type", "text/html; charset=utf-8")
 	c.Set("x-cf-bypasser-cookies", strconv.Itoa(len(data.Cookies)))
 	c.Set("x-cf-bypasser-user-agent", data.UserAgent)
@@ -366,15 +455,19 @@ func (s *Server) handleFetch(c *fiber.Ctx) error {
 		return s.mirrorFromRoute(c)
 	}
 	start := time.Now()
-	data, err := s.bypasser.FetchBytes(c.UserContext(), q.url, q.proxy, q.bypassCache)
+	ctx := c.UserContext()
+	s.log(ctx, slog.LevelDebug, "fetch request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache)
+	data, err := s.bypasser.FetchBytes(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
-		s.logger.Printf("goandbypasscloudflare: error fetching %s: %v", q.url, err)
+		s.log(ctx, slog.LevelError, "fetch request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
 	if data == nil {
+		s.log(ctx, slog.LevelWarn, "fetch request unsuccessful", "url", sanitizeURLForLog(q.url), "reason", "bypass_failed", "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgBypassFailed)
 	}
 	elapsed := time.Since(start).Milliseconds()
+	s.log(ctx, slog.LevelInfo, "fetch completed", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "content_type", data.ContentType, "bytes", len(data.Body), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
 	status := data.StatusCode
 	if status == 0 {
 		status = http.StatusOK
@@ -388,10 +481,12 @@ func (s *Server) handleFetch(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleCacheClear(c *fiber.Ctx) error {
+	start := time.Now()
 	cleared := s.bypasser.ClearCache()
 	if s.mirror != nil {
 		s.mirror.Cleanup()
 	}
+	s.log(c.UserContext(), slog.LevelInfo, "cache cleared", "entries_removed", cleared, "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": fmt.Sprintf("Cache cleared successfully - %d entries removed", cleared),
@@ -399,14 +494,18 @@ func (s *Server) handleCacheClear(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleCacheStats(c *fiber.Ctx) error {
-	return c.JSON(s.bypasser.CacheStats())
+	stats := s.bypasser.CacheStats()
+	s.log(c.UserContext(), slog.LevelInfo, "cache stats requested", "cached_entries", stats.CachedEntries, "total_hostnames", stats.TotalHostnames)
+	return c.JSON(stats)
 }
 
 func (s *Server) handleBrowsers(c *fiber.Ctx) error {
 	if hasHeader(c, "x-hostname") {
 		return s.mirrorFromRoute(c)
 	}
-	return c.JSON(s.bypasser.PoolStats())
+	stats := s.bypasser.PoolStats()
+	s.log(c.UserContext(), slog.LevelInfo, "browser pool stats requested", "total", stats.Total, "available", stats.Available, "busy", stats.Busy, "restarting", stats.Restarting)
+	return c.JSON(stats)
 }
 
 func (s *Server) handleTurnstileGet(c *fiber.Ctx) error {
@@ -521,14 +620,19 @@ func (s *Server) handleTurnstilePost(c *fiber.Ctx) error {
 }
 
 func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
-	data, err := s.bypasser.GetTurnstileToken(c.UserContext(), req, 0)
+	start := time.Now()
+	ctx := c.UserContext()
+	s.log(ctx, slog.LevelInfo, "turnstile solve started", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy))
+	data, err := s.bypasser.GetTurnstileToken(ctx, req, 0)
 	if err != nil {
-		s.logger.Printf("goandbypasscloudflare: error solving Turnstile: %v", err)
+		s.log(ctx, slog.LevelError, "turnstile solve failed", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
 	}
 	if data == nil || data.Token == "" {
+		s.log(ctx, slog.LevelWarn, "turnstile solve unsuccessful", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
 	}
+	s.log(ctx, slog.LevelInfo, "turnstile solved", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "elapsed_time_s", data.ElapsedTime, "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{
 		"token":        data.Token,
 		"user_agent":   data.UserAgent,
@@ -583,12 +687,14 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 		return detail(c, http.StatusBadRequest, msgMirrorProxy)
 	}
 	start := time.Now()
+	ctx := c.UserContext()
 	requestPath := "/"
 	if path != "" {
 		requestPath = "/" + path
 	}
 	query := string(c.Request().URI().QueryString())
 	body := c.Body()
+	s.log(ctx, slog.LevelInfo, "mirror request received", "method", c.Method(), "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "query", sanitizeQuery(query), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "request_bytes", len(body))
 	input := MirrorInput{
 		Method:      c.Method(),
 		Hostname:    hostname,
@@ -599,13 +705,16 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 		BypassCache: bypassCache,
 		Body:        body,
 	}
-	resp, err := s.mirror.MirrorRequest(c.UserContext(), input)
+	resp, err := s.mirror.MirrorRequest(ctx, input)
 	if err != nil || resp == nil {
 		if err != nil {
-			s.logger.Printf("goandbypasscloudflare: error mirroring request: %v", err)
+			s.log(ctx, slog.LevelError, "mirror request failed", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+		} else {
+			s.log(ctx, slog.LevelError, "mirror request returned no response", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "duration_ms", time.Since(start).Milliseconds())
 		}
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
+	s.log(ctx, slog.LevelInfo, "mirror request completed", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "status_code", resp.StatusCode, "response_bytes", len(resp.Body), "bypass_cache", bypassCache, "duration_ms", time.Since(start).Milliseconds())
 	for key, values := range resp.Headers {
 		lower := strings.ToLower(key)
 		if lower == "content-length" {
@@ -698,6 +807,10 @@ func buildOpenAPI() []byte {
 	okJSON := fiber.Map{"200": fiber.Map{"description": "Successful Response", "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}}}
 	errResp := func(code string) fiber.Map { return fiber.Map{code: fiber.Map{"description": "Error"}} }
 	paths := fiber.Map{}
+	paths["/health"] = fiber.Map{"get": fiber.Map{
+		"summary": "Health check", "operationId": "health_health_get",
+		"responses": fiber.Map{"200": fiber.Map{"description": "Successful Response", "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}}},
+	}}
 	paths["/cookies"] = fiber.Map{"get": fiber.Map{
 		"summary": "Get cookies", "operationId": "get_cookies_cookies_get",
 		"parameters": []fiber.Map{

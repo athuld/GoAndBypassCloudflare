@@ -300,36 +300,6 @@ func TestRelayPlainHTTPFilteringAndNoCrossOriginReuse(t *testing.T) {
 	c.Close()
 }
 
-func TestRelayBlocksBraveHosts(t *testing.T) {
-	up := startTestUpstream(t, "")
-	relay, _ := NewProxyRelay(up.URL(""))
-	relay.Start()
-	defer relay.Stop()
-
-	for _, host := range []string{"brave.com:443", "sub.brave.com:443", "bravesoftware.com:80", "x.brave.software:443"} {
-		c := dialRelay(t, relay.Addr())
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
-		head, _ := readResponse(t, c)
-		c.Close()
-		if !strings.Contains(head, "403 Forbidden") {
-			t.Fatalf("%s expected 403, got %q", host, head)
-		}
-	}
-	c := dialRelay(t, relay.Addr())
-	io.WriteString(c, "GET http://brave.com/ HTTP/1.1\r\nHost: brave.com\r\n\r\n")
-	head, _ := readResponse(t, c)
-	c.Close()
-	if !strings.Contains(head, "403 Forbidden") {
-		t.Fatalf("plain request to brave.com expected 403, got %q", head)
-	}
-	up.mu.Lock()
-	n := len(up.requests)
-	up.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("blocked hosts reached upstream: %v", up.requests)
-	}
-}
-
 func TestRelayHTTPSUpstreamBadCertFailsClosed(t *testing.T) {
 	var hits atomic.Int32
 	tlsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -490,12 +460,6 @@ func TestParseRelayTargetAndBlockedHost(t *testing.T) {
 	}
 	if _, _, _, _, err := parseRelayTarget("GET /relative HTTP/1.1"); err == nil {
 		t.Fatal("relative proxy request should fail")
-	}
-	if !isBlockedHost("Brave.COM.", braveDomains) || !isBlockedHost("a.b.brave.com", braveDomains) {
-		t.Fatal("brave domains not blocked case-insensitively")
-	}
-	if isBlockedHost("notbrave.com", braveDomains) || isBlockedHost("brave.company", braveDomains) {
-		t.Fatal("unrelated domains incorrectly blocked")
 	}
 	for _, p := range []string{"https://x", "socks4://x", "socks5://x", "http://user:pw@x"} {
 		if !needsRelay(p) {

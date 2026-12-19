@@ -503,7 +503,7 @@ func TestAuthOpenAPIDocsAndCORS(t *testing.T) {
 		t.Fatalf("unexpected openapi metadata")
 	}
 	paths := spec["paths"].(map[string]any)
-	for _, p := range []string{"/cookies", "/html", "/fetch", "/turnstile", "/cache/clear", "/cache/stats", "/browsers", "/{path}"} {
+	for _, p := range []string{"/health", "/cookies", "/html", "/fetch", "/turnstile", "/cache/clear", "/cache/stats", "/browsers", "/{path}"} {
 		if _, ok := paths[p]; !ok {
 			t.Fatalf("openapi missing path %s", p)
 		}
@@ -556,4 +556,29 @@ func TestMirrorRoutesBypasserError(t *testing.T) {
 	if resp.StatusCode != 500 || jsonBody(t, resp)["detail"] != msgInternalError {
 		t.Fatal("expected internal error")
 	}
+}
+
+func TestHealthEndpointPublic(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AuthToken = "top-secret"
+	app := NewServer(cfg, &fakeBypass{}, &fakeMirror{}).Handler()
+	resp := doReq(app, http.MethodGet, "/health", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health status = %d", resp.StatusCode)
+	}
+	body := jsonBody(t, resp)
+	if len(body) != 1 || body["status"] != "ok" {
+		t.Fatalf("unexpected health body: %v", body)
+	}
+	resp = doReq(app, http.MethodGet, "/health", nil, map[string]string{"Origin": "https://example.com"})
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("health CORS failed: status=%d headers=%v", resp.StatusCode, resp.Header)
+	}
+	resp.Body.Close()
+	// Other API routes remain protected.
+	resp = doReq(app, http.MethodGet, "/browsers", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("browsers should remain protected, got %d", resp.StatusCode)
+	}
+	resp.Body.Close()
 }

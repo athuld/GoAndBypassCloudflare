@@ -2,10 +2,13 @@ package goandbypasscloudflare
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,8 +19,8 @@ func liveBrowserConfig(t *testing.T) Config {
 		t.Skip("live browser tests disabled")
 	}
 	cfg := DefaultConfig()
-	if p, err := FindBrave(cfg.BrowserPath); err != nil || p == "" {
-		t.Skip("no Brave/Chromium binary available")
+	if p, _, err := FindBrowser(cfg.BrowserPath); err != nil || p == "" {
+		t.Skip("no browser binary available")
 	}
 	cfg.BrowserCount = 1
 	cfg.Headless = true
@@ -199,5 +202,149 @@ func TestLiveBrowserContextDisposeIsClean(t *testing.T) {
 	}
 	if !browser.Alive() {
 		t.Fatal("browser died during context lifecycle")
+	}
+}
+
+func TestLiveBrowserPerContextProxy(t *testing.T) {
+	cfg := liveBrowserConfig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	browser, err := LaunchBrowser(ctx, cfg)
+	if err != nil {
+		t.Skipf("browser launch unavailable: %v", err)
+	}
+	defer browser.Quit()
+	if browser.Kind() != browserKindCamoufox && browser.Kind() != browserKindCloak && browser.Kind() != browserKindChromium {
+		t.Skipf("proxy context test supports CDP/Camoufox browsers, got %s", browser.Kind())
+	}
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html><head><title>Proxied Page</title></head><body>ok</body></html>"))
+	}))
+	defer target.Close()
+	var proxyHits atomic.Int32
+	var proxyMu sync.Mutex
+	var proxiedURLs []string
+	direct := &http.Transport{}
+	defer direct.CloseIdleConnections()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		proxyMu.Lock()
+		proxiedURLs = append(proxiedURLs, r.URL.String())
+		proxyMu.Unlock()
+		outReq := r.Clone(r.Context())
+		outReq.RequestURI = ""
+		if outReq.URL.IsAbs() {
+			outReq.Host = outReq.URL.Host
+		}
+		outReq.Header.Del("Proxy-Connection")
+		resp, err := direct.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	c, err := OpenContext(browser, proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Dispose()
+	p := c.Page()
+	if err := p.Navigate(ctx, target.URL+"/via-proxy", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	title, err := p.Title(ctx)
+	if err != nil || title != "Proxied Page" {
+		t.Fatalf("proxied page title=%q err=%v", title, err)
+	}
+	if proxyHits.Load() == 0 {
+		t.Fatal("browser did not route the context through its proxy")
+	}
+
+	c2, err := OpenContext(browser, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Dispose()
+	p2 := c2.Page()
+	if err := p2.Navigate(ctx, target.URL+"/direct", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	proxyMu.Lock()
+	defer proxyMu.Unlock()
+	for _, u := range proxiedURLs {
+		if strings.Contains(u, "/direct") {
+			t.Fatalf("non-proxied context traffic leaked through the previous context's proxy: %v", proxiedURLs)
+		}
+	}
+}
+
+func TestLiveRealCloudflareSites(t *testing.T) {
+	if os.Getenv("CF_TEST_REAL_SITES") != "1" {
+		t.Skip("set CF_TEST_REAL_SITES=1 to run live Cloudflare site tests")
+	}
+	cfg := liveBrowserConfig(t)
+	cfg.ChallengeTimeout = 20 * time.Second
+	cfg.JobTimeout = 45 * time.Second
+	cfg.TLSProfile = ""
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	b, err := NewCFBypasser(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Cleanup()
+
+	// radar.cloudflare.com is fronted by Cloudflare. Camoufox may pass without
+	// an interactive challenge; in that case Cloudflare issues __cf_bm only.
+	radarCookies, err := b.GetOrGenerateCookies(ctx, "https://radar.cloudflare.com", "", true)
+	if err != nil || radarCookies == nil || radarCookies.UserAgent == "" {
+		t.Fatalf("radar cookies failed: %+v err=%v", radarCookies, err)
+	}
+	if len(radarCookies.Cookies) == 0 {
+		t.Fatalf("radar returned no cookies")
+	}
+	t.Logf("radar cookies: %d keys, cf_clearance=%v", len(radarCookies.Cookies), radarCookies.Cookies["cf_clearance"] != "")
+
+	radarHTML, err := b.GetOrGenerateHTML(ctx, "https://radar.cloudflare.com", "", true)
+	if err != nil || radarHTML == nil || !strings.Contains(radarHTML.HTML, "Cloudflare Radar") {
+		t.Fatalf("radar html failed: err=%v data=%v", err, radarHTML != nil)
+	}
+
+	radarMirror, err := b.MirrorRequest(ctx, MirrorInput{
+		Method: "GET", Hostname: "radar.cloudflare.com", Path: "/", BypassCache: true,
+	})
+	if err != nil || radarMirror == nil || radarMirror.StatusCode != 200 {
+		t.Fatalf("radar mirror failed: status=%v err=%v", radarMirror, err)
+	}
+
+	// nowsecure.nl presents a real interactive Cloudflare challenge and issues
+	// cf_clearance once cleared.
+	clearance, err := b.GetOrGenerateCookies(ctx, "https://nowsecure.nl/", "", true)
+	if err != nil || clearance == nil {
+		t.Fatalf("nowsecure cookies failed: %+v err=%v", clearance, err)
+	}
+	if clearance.Cookies["cf_clearance"] == "" {
+		t.Fatalf("nowsecure did not return cf_clearance: %v", clearance.Cookies)
+	}
+	t.Logf("nowsecure cf_clearance received (%d bytes)", len(clearance.Cookies["cf_clearance"]))
+
+	nowHTML, err := b.GetOrGenerateHTML(ctx, "https://nowsecure.nl/", "", true)
+	if err != nil || nowHTML == nil || nowHTML.StatusCode != 200 {
+		t.Fatalf("nowsecure html failed: err=%v data=%v", err, nowHTML != nil)
 	}
 }

@@ -6,12 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,13 +41,17 @@ func envIntOr(key string, def int) int {
 func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	defPort := envIntOr("PORT", 8000)
 	defBrowsers := envIntOr("CF_BROWSERS", 3)
+	defLogLevel := os.Getenv("CF_LOG_LEVEL")
+	if defLogLevel == "" {
+		defLogLevel = "info"
+	}
 	cfg := cliConfig{}
 	fs := flag.NewFlagSet("goandbypasscloudflare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.host, "host", "0.0.0.0", "Host to bind to")
 	fs.IntVar(&cfg.port, "port", defPort, "Port to bind to (env PORT)")
 	fs.IntVar(&cfg.workers, "workers", 1, "Number of worker processes")
-	fs.StringVar(&cfg.logLevel, "log-level", "info", "Log level")
+	fs.StringVar(&cfg.logLevel, "log-level", defLogLevel, "Log level: debug, info, warn or error (env CF_LOG_LEVEL)")
 	fs.IntVar(&cfg.browsers, "browsers", defBrowsers, "Number of reused browsers per worker (default 3)")
 	fs.BoolVar(&cfg.headless, "headless", false, "Run browsers headless (Cloudflare may detect it)")
 	fs.BoolVar(&cfg.enableCache, "enable-cache", false, "Cache clearance cookies and reuse mirror sessions (env CF_CACHE_ENABLED)")
@@ -80,6 +85,20 @@ func applyEnv(cfg cliConfig) {
 	if cfg.authToken != "" {
 		_ = os.Setenv("CF_AUTH_TOKEN", cfg.authToken)
 	}
+	_ = os.Setenv("CF_LOG_LEVEL", cfg.logLevel)
+}
+
+func cliLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func healthcheck() int {
@@ -87,15 +106,12 @@ func healthcheck() int {
 	if port == "" {
 		port = "8000"
 	}
-	url := "http://127.0.0.1:" + port + "/browsers"
+	url := "http://127.0.0.1:" + port + "/health"
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 1
-	}
-	if token := os.Getenv("CF_AUTH_TOKEN"); token != "" {
-		req.Header.Set("x-auth-token", token)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -119,8 +135,10 @@ func run(args []string) int {
 	}
 	applyEnv(cfg)
 	appCfg := goandbypasscloudflare.DefaultConfig()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cliLogLevel(cfg.logLevel)}))
+	appCfg.Logger = logger
 	addr := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-	log.Printf("Starting GoAndBypassCloudflare on %s with %d browsers (workers=%d, log-level=%s)", addr, cfg.browsers, cfg.workers, cfg.logLevel)
+	logger.Info("starting GoAndBypassCloudflare", "addr", addr, "browsers", cfg.browsers, "workers", cfg.workers, "log_level", cfg.logLevel)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

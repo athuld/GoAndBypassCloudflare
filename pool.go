@@ -3,6 +3,7 @@ package goandbypasscloudflare
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -75,6 +76,7 @@ type BrowserPool struct {
 	stopped bool
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
+	logger  *slog.Logger
 }
 
 // NewBrowserPool validates cfg.BrowserCount and builds an unstarted pool.
@@ -93,7 +95,7 @@ func NewBrowserPool(cfg Config, opts ...PoolOption) (*BrowserPool, error) {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	p := &BrowserPool{cfg: cfg, size: cfg.BrowserCount, launcher: o.launcher, maxJobs: o.maxJobs, backoff: o.backoff, stopCh: make(chan struct{})}
+	p := &BrowserPool{cfg: cfg, size: cfg.BrowserCount, launcher: o.launcher, maxJobs: o.maxJobs, backoff: o.backoff, stopCh: make(chan struct{}), logger: resolveLogger(cfg)}
 	p.slots = make([]*poolSlot, cfg.BrowserCount)
 	for i := range p.slots {
 		p.slots[i] = &poolSlot{index: i, state: "restarting"}
@@ -123,6 +125,7 @@ func (p *BrowserPool) Start(ctx context.Context) error {
 	for _, slot := range p.slots {
 		b, err := p.launcher(ctx)
 		if err != nil {
+			p.logger.Error("browser launch failed; aborting pool start", "slot", slot.index, "error", safeErrorForLog(err))
 			for _, s := range launched {
 				if s.browser != nil {
 					s.browser.Quit()
@@ -146,8 +149,24 @@ func (p *BrowserPool) Start(ctx context.Context) error {
 		slot.poisoned = false
 		p.mu.Unlock()
 		launched = append(launched, slot)
+		pid := 0
+		kind := ""
+		path := ""
+		if b != nil {
+			pid = b.PID()
+			kind = b.Kind()
+			path = b.Path()
+		}
+		p.logger.Debug("browser slot started", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path)
 		p.idle <- slot
 	}
+	kind, path := "", ""
+	if len(p.slots) > 0 && p.slots[0].browser != nil {
+		if b, ok := p.slots[0].browser.(*Browser); ok {
+			kind, path = b.Kind(), b.Path()
+		}
+	}
+	p.logger.Info("browser pool started", "browsers", p.size, "browser_kind", kind, "browser_path", path)
 	return nil
 }
 
@@ -244,7 +263,21 @@ func (l *Lease) Release(poison bool) {
 	}
 	needsRestart := slot.poisoned || (p.maxJobs > 0 && slot.jobs >= p.maxJobs) || slot.browser == nil || !slot.browser.Alive() || slot.browser.Dirty()
 	if needsRestart {
+		reason := "browser_unhealthy"
+		switch {
+		case slot.poisoned:
+			reason = "poisoned"
+		case p.maxJobs > 0 && slot.jobs >= p.maxJobs:
+			reason = "max_jobs_reached"
+		case slot.browser == nil:
+			reason = "missing_browser"
+		case !slot.browser.Alive():
+			reason = "process_dead"
+		case slot.browser.Dirty():
+			reason = "dirty_context"
+		}
 		slot.state = "restarting"
+		p.logger.Warn("browser slot scheduled for restart", "slot", slot.index, "jobs", slot.jobs, "reason", reason)
 		p.mu.Unlock()
 		p.restart(slot)
 		return
@@ -283,6 +316,7 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 				case <-ctx.Done():
 				}
 			}()
+			p.logger.Info("restarting browser slot", "slot", slot.index, "attempt", attempt+1)
 			b, err := p.launcher(ctx)
 			cancel()
 			if err == nil {
@@ -297,6 +331,15 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 				slot.poisoned = false
 				slot.state = "idle"
 				p.mu.Unlock()
+				pid := 0
+				kind := ""
+				path := ""
+				if b != nil {
+					pid = b.PID()
+					kind = b.Kind()
+					path = b.Path()
+				}
+				p.logger.Info("browser slot restarted", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path, "attempts", attempt+1)
 				select {
 				case p.idle <- slot:
 				case <-p.stopCh:
@@ -308,6 +351,7 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 			if attempt < len(p.backoff) {
 				delay = p.backoff[attempt]
 			}
+			p.logger.Error("browser relaunch failed", "slot", slot.index, "attempt", attempt+1, "retry_in_ms", delay.Milliseconds(), "error", safeErrorForLog(err))
 			attempt++
 			select {
 			case <-time.After(delay):
@@ -334,6 +378,7 @@ func (p *BrowserPool) Stop() {
 		}
 	}
 	p.mu.Unlock()
+	p.logger.Info("stopping browser pool", "browsers", len(browsers))
 	for _, b := range browsers {
 		b.Quit()
 	}

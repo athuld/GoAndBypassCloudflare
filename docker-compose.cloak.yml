@@ -1,0 +1,6 @@
+services:
+  goandbypasscloudflare:
+    environment:
+      - CF_BROWSER_PATH=/opt/cloakbrowser/chrome
+    volumes:
+      - ${CLOAKBROWSER_DIR:-./cloakbrowser}:/opt/cloakbrowser:ro

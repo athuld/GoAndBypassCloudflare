@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -342,16 +343,6 @@ func socks5Connect(ctx context.Context, u *url.URL, host string, port int) (net.
 	return conn, nil
 }
 
-func isBlockedHost(host string, domains []string) bool {
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
-	for _, d := range domains {
-		if h == d || strings.HasSuffix(h, "."+d) {
-			return true
-		}
-	}
-	return false
-}
-
 // needsRelay reports whether a proxy URL must be reached through the local relay.
 func needsRelay(proxy string) bool {
 	u, err := url.Parse(proxy)
@@ -518,10 +509,6 @@ func (r *ProxyRelay) handle(client net.Conn) {
 		io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
-	if isBlockedHost(host, braveDomains) {
-		io.WriteString(client, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-		return
-	}
 	up, err := openUpstream(context.Background(), r.upstream, host, port)
 	if err != nil {
 		io.WriteString(client, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -591,6 +578,7 @@ func halfClose(c net.Conn) {
 type RelayRegistry struct {
 	mu     sync.Mutex
 	relays map[string]*relayEntry
+	logger *slog.Logger
 }
 
 type relayEntry struct {
@@ -600,7 +588,7 @@ type relayEntry struct {
 
 // NewRelayRegistry creates an empty registry.
 func NewRelayRegistry() *RelayRegistry {
-	return &RelayRegistry{relays: map[string]*relayEntry{}}
+	return &RelayRegistry{relays: map[string]*relayEntry{}, logger: slog.Default()}
 }
 
 // Acquire starts (or reuses) the relay for upstream and increments its refcount.
@@ -618,7 +606,11 @@ func (rg *RelayRegistry) Acquire(upstream string) (string, error) {
 		rg.relays[upstream] = e
 	}
 	e.refs++
-	return e.relay.URL(), nil
+	addr := e.relay.URL()
+	if rg.logger != nil {
+		rg.logger.Debug("proxy relay acquired", "proxy", RedactProxy(upstream), "relay_addr", addr, "refs", e.refs)
+	}
+	return addr, nil
 }
 
 // Release decrements the refcount and stops the relay when it reaches zero.
@@ -636,6 +628,9 @@ func (rg *RelayRegistry) Release(upstream string) {
 	}
 	delete(rg.relays, upstream)
 	rg.mu.Unlock()
+	if rg.logger != nil {
+		rg.logger.Debug("proxy relay released", "proxy", RedactProxy(upstream))
+	}
 	e.relay.Stop()
 }
 
@@ -648,6 +643,9 @@ func (rg *RelayRegistry) CloseAll() {
 		delete(rg.relays, k)
 	}
 	rg.mu.Unlock()
+	if rg.logger != nil && len(relays) > 0 {
+		rg.logger.Debug("closing all proxy relays", "count", len(relays))
+	}
 	for _, r := range relays {
 		r.Stop()
 	}

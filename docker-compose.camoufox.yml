@@ -1,0 +1,4 @@
+services:
+  goandbypasscloudflare:
+    volumes:
+      - ${CAMOUFOX_DIR:-~/.cache/camoufox}:/opt/camoufox:ro

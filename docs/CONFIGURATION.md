@@ -6,7 +6,7 @@ Every variable is optional and falls back to the default shown. `DefaultConfig()
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. Same as `--auth-token`. Never forwarded to mirrored sites. |
+| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. |
 
 ## Caching (off by default)
 
@@ -31,7 +31,7 @@ The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solv
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_BROWSERS` | `3` | Number of Brave processes kept running and reused. Each request borrows one; extra requests queue. Same as `--browsers N`. |
+| `CF_BROWSERS` | `3` | Number of browser processes kept running and reused. Each request borrows one; extra requests queue. Same as `--browsers N`. |
 | `CF_BROWSER_MAX_JOBS` | `200` | Recycle a browser after this many jobs. |
 | `CF_JOB_TIMEOUT` | `120` | Seconds one request may hold a browser. On timeout the browser is replaced. |
 | `CF_CHALLENGE_TIMEOUT` | `30` | Seconds to poll/click a Cloudflare challenge before giving up. |
@@ -42,11 +42,24 @@ The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solv
 | `CF_MIRROR_RETRY_DELAY` | `0.5` | Seconds between mirror retries. |
 | `CF_MAX_SESSIONS` | `128` | Maximum cached mirror HTTP sessions (LRU, one per `hostname:proxy`). |
 
-## Browser (Brave over CDP)
+## Logging
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_BROWSER_PATH` | auto-detect | Path to the Brave/Chromium executable. Auto-detection tries macOS Brave, `/usr/bin/brave-browser`, `/usr/bin/brave-browser-stable`, `/opt/brave.com/brave/brave`. |
+| `CF_LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn` or `error`. Same as `--log-level`. Debug adds request start, cache lookup, browser context and mirror attempt logs. |
+
+Logs are structured key=value lines on stderr with a `trace_id` on every request-scoped entry and completion logs for each request (method, path, redacted query, status, duration). Proxy credentials, auth tokens and sensitive query parameters are redacted.
+
+## Browser (Camoufox default; CloakBrowser/Chromium optional)
+
+| Variable | Default | Description |
+|---|---|---|
+| `CF_BROWSER_PATH` | auto-detect | Explicit browser executable. Takes precedence over everything else. |
+| `CLOAKBROWSER_BINARY_PATH` | unset | CloakBrowser executable override (also understood by the official CloakBrowser wrapper). Selected when `CF_BROWSER_PATH` is not set. |
+| `CLOAKBROWSER_CACHE_DIR` | `~/.cloakbrowser` | CloakBrowser binary cache directory. The newest `chromium-<version>*/chrome` build is selected automatically. |
+| `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` | unset | Camoufox executable override. Selected before cache auto-detection. |
+| `CAMOUFOX_CACHE_DIR` | platform cache (`~/.cache/camoufox` on Linux) | Camoufox build directory. When set, only this directory is checked for Camoufox builds. |
+| `CAMOUFOX_INSTALL_DIR` | unset | Additional directory checked for Camoufox executables. `/opt/camoufox` is always checked. |
 | `CF_HEADLESS` | `false` (`true` in Docker) | Run headless. Same as `--headless`. |
 | `CF_LOCALE` | `en-US` | Browser `--lang`/`Accept-Language` and the `Accept-Language` used by mirroring. |
 | `CF_HTML_SETTLE_POLL` | `0.5` | Seconds between HTML snapshots while `/html` waits for the DOM to stabilise. |
@@ -56,11 +69,23 @@ The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solv
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
 | `PORT` | `8000` | Port for the server and the CLI default / Docker healthcheck. |
 
-Each browser is launched with a unique temporary profile and its own DevTools port, with WebRTC non-proxied UDP disabled and Brave's own domains (`brave.com`, `bravesoftware.com`, `brave.software` and subdomains) resolved to `~NOTFOUND`. The proxy relay refuses those domains as well. Headless mode replaces `HeadlessChrome` in the browser user agent with `Chrome` and relaunches with that user agent so frames inherit it.
+Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, the Camoufox cache, then the optional CloakBrowser override/cache. Camoufox is the default engine.
+
+Each browser is launched with a unique temporary profile, with WebRTC non-proxied UDP disabled. CloakBrowser uses its built-in source-level fingerprint patches with no wrapper. Chromium/CloakBrowser use a DevTools port; Camoufox is launched through an embedded Go Juggler bridge and gets fail-closed Firefox proxy preferences (`network.proxy.failover_direct=false`, `network.proxy.no_proxies_on=""`, `network.proxy.allow_hijacking_localhost=true`, `network.proxy.socks_remote_dns=true`). Headless mode replaces `HeadlessChrome` in Chromium user agents with `Chrome` and relaunches so frames inherit it.
+
+## TLS and HTTP fingerprinting
+
+Mirroring, downloads and exit-IP checks use [httpcloak](https://github.com/sardanioss/httpcloak) for browser-matched TLS, HTTP/2, HTTP/3 and header-order fingerprints instead of a fixed Chrome client.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CF_TLS_PROFILE` | auto | httpcloak preset name. Auto selects `firefox-latest` for Camoufox and `chrome-latest` for Chromium/CloakBrowser. Examples: `firefox-148`, `firefox-latest-linux`, `chrome-latest`. |
+
+The selected profile is paired with headers and User-Agent from the cleared browser session; httpcloak runs in TLS-only header mode so the browser's fetched headers are preserved while its TLS/HTTP2 fingerprint is applied.
 
 ## Proxies and relay
 
-Each request uses its own disposable browser context, so a different proxy can be used per request without restarting the browser. Plain `http://host:port` proxies are passed to the browser directly. Proxies with credentials, HTTPS proxies (`https://`) and SOCKS4/SOCKS5 proxies go through a refcounted loopback relay bound to `127.0.0.1`. The relay never connects directly to a target if the upstream proxy fails; for `https://` proxies, a TLS handshake failure only falls back to plaintext when the peer's response shows it is speaking plaintext HTTP. Proxy passwords are redacted in logs and error messages.
+Each request uses its own disposable browser context, so a different proxy can be used per request without restarting the browser. Chromium-family browsers receive `proxyServer` on context creation; Camoufox receives the context proxy through Juggler's `Browser.setContextProxy`. Plain `http://host:port` proxies are passed to the browser directly. Proxies with credentials, HTTPS proxies (`https://`) and SOCKS4/SOCKS5 proxies go through a refcounted loopback relay bound to `127.0.0.1`. The relay never connects directly to a target if the upstream proxy fails; for `https://` proxies, a TLS handshake failure only falls back to plaintext when the peer's response shows it is speaking plaintext HTTP. Proxy passwords are redacted in logs and error messages.
 
 ## Example
 

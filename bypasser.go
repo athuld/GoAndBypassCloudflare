@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,8 +17,6 @@ import (
 
 	"github.com/andybalholm/brotli"
 	fhttp "github.com/bogdanfinn/fhttp"
-	tlsclient "github.com/bogdanfinn/tls-client"
-	"github.com/bogdanfinn/tls-client/profiles"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -47,7 +45,7 @@ type CFBypasser struct {
 	Cache      *CookieCache
 	Pool       *BrowserPool
 	Relays     *RelayRegistry
-	logger     *log.Logger
+	logger     *slog.Logger
 	inflight   sync.Map // key -> *sync.Mutex
 	mirror     *RequestMirror
 	mirrorOnce sync.Once
@@ -62,13 +60,18 @@ func NewCFBypasser(cfg Config, opts ...PoolOption) (*CFBypasser, error) {
 	if cfg.Locale == "" {
 		cfg.Locale = "en-US"
 	}
-	return &CFBypasser{
+	logger := resolveLogger(cfg)
+	bf := &CFBypasser{
 		cfg:    cfg,
 		Cache:  NewCookieCache(cfg.CacheFile, cfg.CacheEnabled, cfg.CookieTTL),
 		Pool:   pool,
 		Relays: NewRelayRegistry(),
-		logger: log.Default(),
-	}, nil
+		logger: logger,
+	}
+	bf.Cache.logger = logger
+	bf.Pool.logger = logger
+	bf.Relays.logger = logger
+	return bf, nil
 }
 
 // Config returns the bypasser configuration.
@@ -110,8 +113,8 @@ func (b *CFBypasser) MirrorRequest(ctx context.Context, input MirrorInput) (*Mir
 	return b.mirror.MirrorRequest(ctx, input)
 }
 
-func (b *CFBypasser) logf(format string, args ...any) {
-	b.logger.Printf("goandbypasscloudflare: "+format, args...)
+func (b *CFBypasser) log(ctx context.Context, level slog.Level, msg string, args ...any) {
+	traced(b.logger, ctx).Log(ctx, level, msg, args...)
 }
 
 // Start launches the browser pool.
@@ -148,22 +151,25 @@ func parseProxyURL(proxy string) (*url.URL, error) {
 	return u, nil
 }
 
-func (b *CFBypasser) resolveProxy(proxy string) (string, bool, error) {
+func (b *CFBypasser) resolveProxy(ctx context.Context, proxy string) (string, bool, error) {
 	if proxy == "" {
 		return "", false, nil
 	}
 	u, err := parseProxyURL(proxy)
 	if err != nil {
+		b.log(ctx, slog.LevelWarn, "invalid proxy configured", "proxy", RedactProxy(proxy))
 		return "", false, fmt.Errorf("Invalid proxy, refusing to continue direct: %s", RedactProxy(proxy))
 	}
 	if needsRelay(proxy) {
 		relayURL, err := b.Relays.Acquire(proxy)
 		if err != nil {
+			b.log(ctx, slog.LevelError, "proxy relay start failed", "proxy", RedactProxy(proxy), "error", safeErrorForLog(err))
 			return "", false, err
 		}
+		b.log(ctx, slog.LevelInfo, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", true, "relay_addr", relayURL)
 		return relayURL, true, nil
 	}
-	b.logf("Using proxy: %s://%s:%s", u.Scheme, u.Hostname(), u.Port())
+	b.log(ctx, slog.LevelInfo, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", false)
 	return proxy, false, nil
 }
 
@@ -180,7 +186,7 @@ func (b *CFBypasser) isTrustworthy(cookies map[string]string, cfDetected bool) b
 }
 
 // getExitIP fetches the current egress IP through the proxy (used by the optional IP check).
-func (b *CFBypasser) getExitIP(proxy string) string {
+func (b *CFBypasser) getExitIP(ctx context.Context, proxy string) string {
 	targetProxy := ""
 	if proxy != "" {
 		if needsRelay(proxy) {
@@ -194,14 +200,14 @@ func (b *CFBypasser) getExitIP(proxy string) string {
 			targetProxy = proxy
 		}
 	}
-	sess, err := newHTTPClient(targetProxy, b.cfg.IPCheckTimeout, false)
+	sess, err := newHTTPClientWithPreset(targetProxy, b.cfg.IPCheckTimeout, false, tlsPresetForConfig(b.cfg))
 	if err != nil {
 		return ""
 	}
 	defer sess.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), b.cfg.IPCheckTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, b.cfg.IPCheckTimeout)
 	defer cancel()
-	req, err := fhttp.NewRequestWithContext(ctx, "GET", b.cfg.IPCheckURL, nil)
+	req, err := fhttp.NewRequestWithContext(checkCtx, "GET", b.cfg.IPCheckURL, nil)
 	if err != nil {
 		return ""
 	}
@@ -217,21 +223,26 @@ func (b *CFBypasser) getExitIP(proxy string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-func (b *CFBypasser) readValidCache(key, proxy string) *CacheEntry {
+func (b *CFBypasser) readValidCache(ctx context.Context, key, proxy string) *CacheEntry {
 	if !b.cfg.CacheEnabled {
 		return nil
 	}
 	cached := b.Cache.Get(key)
 	if cached == nil {
+		b.log(ctx, slog.LevelDebug, "cookie cache miss", "cache_key", key)
 		return nil
 	}
 	if b.cfg.IPCheckEnabled && cached.ExitIP != nil && *cached.ExitIP != "" {
-		if current := b.getExitIP(proxy); current != "" && current != *cached.ExitIP {
-			b.logf("Proxy exit IP changed (%s -> %s); invalidating cookies", *cached.ExitIP, current)
+		start := time.Now()
+		current := b.getExitIP(ctx, proxy)
+		if current != "" && current != *cached.ExitIP {
+			b.log(ctx, slog.LevelWarn, "proxy exit IP changed; invalidating cached cookies", "cache_key", key, "cached_exit_ip", *cached.ExitIP, "current_exit_ip", current)
 			b.Cache.Invalidate(key)
 			return nil
 		}
+		b.log(ctx, slog.LevelDebug, "proxy exit IP verified", "cache_key", key, "exit_ip", current, "duration_ms", time.Since(start).Milliseconds())
 	}
+	b.log(ctx, slog.LevelDebug, "cookie cache hit", "cache_key", key, "expires_at", cached.ExpiresAt)
 	return cached
 }
 
@@ -242,22 +253,32 @@ type jobResult struct {
 }
 
 func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServer string, cachedCookies map[string]string) (*BrowserData, bool, error) {
+	start := time.Now()
 	// Acquire a live browser; a dead idle slot is recycled and skipped.
 	var lease *Lease
+	acquireStart := time.Now()
 	for i := 0; i < 2; i++ {
 		l, err := b.Pool.Acquire(ctx)
 		if err != nil {
+			b.log(ctx, slog.LevelError, "browser acquire failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err), "wait_ms", time.Since(acquireStart).Milliseconds())
 			return nil, false, err
 		}
 		if l.Alive() {
 			lease = l
 			break
 		}
+		b.log(ctx, slog.LevelWarn, "discarding dead idle browser", "mode", mode, "attempt", i+1)
 		l.Release(true)
 	}
 	if lease == nil {
+		b.log(ctx, slog.LevelError, "no live browser available", "mode", mode, "url", sanitizeURLForLog(rawURL))
 		return nil, false, errors.New("no live browser available")
 	}
+	pid := 0
+	if lb := lease.Browser(); lb != nil {
+		pid = lb.PID()
+	}
+	b.log(ctx, slog.LevelInfo, "browser acquired", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds(), "restored_cookies", len(cachedCookies))
 	if b.cfg.JobTimeout <= 0 {
 		b.cfg.JobTimeout = 120 * time.Second
 	}
@@ -282,8 +303,8 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 	case <-jobCtx.Done():
 		cancel()
 		poison = true
-		res.err = fmt.Errorf("browser job for %s exceeded %s", rawURL, b.cfg.JobTimeout)
-		b.logf("%v; restarting that browser", res.err)
+		res.err = fmt.Errorf("browser job for %s exceeded %s", sanitizeURLForLog(rawURL), b.cfg.JobTimeout)
+		b.log(ctx, slog.LevelError, "browser job timed out; browser will be restarted", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "timeout", b.cfg.JobTimeout.String(), "error", safeErrorForLog(res.err))
 	}
 	cancel()
 	lease.Release(poison)
@@ -291,8 +312,14 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 		if poison && strings.Contains(res.err.Error(), "exceeded") {
 			return nil, false, nil
 		}
+		b.log(ctx, slog.LevelError, "browser job failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "duration_ms", time.Since(start).Milliseconds(), "poisoned", poison, "error", safeErrorForLog(res.err))
 		return nil, false, res.err
 	}
+	attrs := []any{"mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "cf_detected", res.cfDetected, "duration_ms", time.Since(start).Milliseconds()}
+	if res.data != nil {
+		attrs = append(attrs, "status_code", res.data.StatusCode, "cookies_count", len(res.data.Cookies), "bytes", len(res.data.Body)+len(res.data.HTML))
+	}
+	b.log(ctx, slog.LevelInfo, "browser job completed", attrs...)
 	return res.data, res.cfDetected, nil
 }
 
@@ -300,11 +327,14 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	if browser == nil {
 		return nil, false, errors.New("no browser")
 	}
+	ctxStart := time.Now()
 	session, err := openContext(ctx, browser, proxyServer)
 	if err != nil {
+		b.log(ctx, slog.LevelError, "browser context open failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", browser.PID(), "error", safeErrorForLog(err))
 		return nil, false, err
 	}
 	defer session.Dispose()
+	b.log(ctx, slog.LevelDebug, "browser context opened", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", browser.PID(), "context_id", session.ID(), "restored_cookies", len(cachedCookies))
 	p := session.Page()
 	if len(cachedCookies) > 0 {
 		if err := session.SetCookies(cachedCookies, rawURL); err != nil {
@@ -315,32 +345,44 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	if mode == "fetch" {
 		target = originOf(rawURL)
 	}
-	result := Solve(ctx, p, b.cfg, target, b.logf)
+	logf := func(format string, args ...any) {
+		b.log(ctx, slog.LevelInfo, fmt.Sprintf(format, args...), "stage", "challenge")
+	}
+	result := Solve(ctx, p, b.cfg, target, logf)
 	if !result.Success {
+		b.log(ctx, slog.LevelWarn, "challenge not solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 		return nil, result.CFDetected, nil
 	}
+	b.log(ctx, slog.LevelInfo, "challenge solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 	data := &BrowserData{StatusCode: result.Status}
 	switch mode {
 	case "html":
+		settleStart := time.Now()
 		html, err := p.StableHTML(ctx, b.cfg)
 		if err != nil {
 			return nil, result.CFDetected, err
 		}
 		data.HTML = html
 		data.URL, _ = p.URL(ctx)
+		b.log(ctx, slog.LevelDebug, "html captured", "url", sanitizeURLForLog(rawURL), "final_url", sanitizeURLForLog(data.URL), "bytes", len(html), "duration_ms", time.Since(settleStart).Milliseconds())
 	case "fetch":
+		fetchStart := time.Now()
 		status, ct, finalURL, body, err := p.FetchInPage(ctx, rawURL, b.cfg.FetchMaxBytes)
 		if err != nil {
 			return nil, result.CFDetected, err
 		}
 		data.StatusCode, data.ContentType, data.URL, data.Body = status, ct, finalURL, body
+		b.log(ctx, slog.LevelDebug, "in-page fetch completed", "url", sanitizeURLForLog(rawURL), "final_url", sanitizeURLForLog(finalURL), "status_code", status, "content_type", ct, "bytes", len(body), "duration_ms", time.Since(fetchStart).Milliseconds())
 		if strings.HasPrefix(strings.ToLower(ct), "text/html") {
-			if fileURL := FindFileURL(ctx, p, b.cfg, rawURL, b.logf, 6*time.Second, 25*time.Second); fileURL != "" {
+			fileStart := time.Now()
+			if fileURL := FindFileURL(ctx, p, b.cfg, rawURL, logf, 6*time.Second, 25*time.Second); fileURL != "" {
+				b.log(ctx, slog.LevelInfo, "file redirect detected", "url", sanitizeURLForLog(rawURL), "file_url", sanitizeURLForLog(fileURL), "duration_ms", time.Since(fileStart).Milliseconds())
 				dl, err := b.download(ctx, fileURL, mustGetCookies(session), mustGetUA(ctx, session, p), proxyServer, rawURL)
 				if err != nil {
 					return nil, result.CFDetected, err
 				}
 				data.StatusCode, data.ContentType, data.URL, data.Body = dl.StatusCode, dl.ContentType, dl.URL, dl.Body
+				b.log(ctx, slog.LevelInfo, "file downloaded", "file_url", sanitizeURLForLog(fileURL), "status_code", dl.StatusCode, "content_type", dl.ContentType, "bytes", len(dl.Body))
 			}
 		}
 	}
@@ -422,7 +464,9 @@ func decodeBody(body []byte, encoding string) []byte {
 }
 
 func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[string]string, userAgent, proxyServer, referer string) (*downloadResult, error) {
-	sess, err := newHTTPClient(proxyServer, b.cfg.DownloadTimeout, false)
+	start := time.Now()
+	b.log(ctx, slog.LevelInfo, "downloading redirected file", "url", sanitizeURLForLog(rawURL))
+	sess, err := newHTTPClientWithPreset(proxyServer, b.cfg.DownloadTimeout, false, tlsPresetForConfig(b.cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -463,6 +507,7 @@ func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[st
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	b.log(ctx, slog.LevelDebug, "file download completed", "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "content_type", ct, "bytes", len(body), "duration_ms", time.Since(start).Milliseconds())
 	return &downloadResult{StatusCode: resp.StatusCode, ContentType: ct, URL: rawURL, Body: body}, nil
 }
 
@@ -475,8 +520,10 @@ func (b *CFBypasser) GetOrGenerateCookies(ctx context.Context, rawURL, proxy str
 // used to decide whether queued bypass_cache waiters may accept newly generated cookies.
 func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, proxy string, bypassCache bool, requestedAt time.Time) (*BrowserData, error) {
 	key := cacheKey(rawURL, proxy)
+	b.log(ctx, slog.LevelDebug, "cookie lookup started", "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "cache_enabled", b.cfg.CacheEnabled, "cache_key", key)
 	if !bypassCache {
-		if cached := b.readValidCache(key, proxy); cached != nil {
+		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
+			b.log(ctx, slog.LevelInfo, "cookies served from cache", "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
 	}
@@ -484,9 +531,13 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 		return b.runInBrowser(ctx, rawURL, proxy, key, false, "cookies")
 	}
 	mu := b.inflightLock(key)
+	waitStart := time.Now()
 	mu.Lock()
 	defer mu.Unlock()
-	if cached := b.readValidCache(key, proxy); cached != nil {
+	if waited := time.Since(waitStart); waited > time.Millisecond {
+		b.log(ctx, slog.LevelDebug, "waited for in-flight cookie generation", "cache_key", key, "wait_ms", waited.Milliseconds())
+	}
+	if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 		accept := !bypassCache
 		if bypassCache {
 			if ts, err := parseTime(cached.Timestamp); err == nil && !ts.Before(requestedAt) {
@@ -494,10 +545,11 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 			}
 		}
 		if accept {
+			b.log(ctx, slog.LevelInfo, "cookies served from cache after wait", "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
 	}
-	b.logf("Generating fresh cookies for %s...", key)
+	b.log(ctx, slog.LevelInfo, "generating fresh cookies", "cache_key", key, "url", sanitizeURLForLog(rawURL))
 	return b.runInBrowser(ctx, rawURL, proxy, key, false, "cookies")
 }
 
@@ -523,30 +575,40 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 	if total < timeout+15*time.Second {
 		total = timeout + 15*time.Second
 	}
-	proxyServer, relayed, err := b.resolveProxy(req.Proxy)
+	start := time.Now()
+	b.log(ctx, slog.LevelInfo, "turnstile job starting", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy), "timeout", timeout.String())
+	proxyServer, relayed, err := b.resolveProxy(ctx, req.Proxy)
 	if err != nil {
-		b.logf("Error solving Turnstile: %v", err)
+		b.log(ctx, slog.LevelError, "turnstile proxy setup failed", "url", sanitizeURLForLog(req.URL), "error", safeErrorForLog(err))
 		return nil, nil
 	}
 	if relayed {
 		defer b.Relays.Release(req.Proxy)
 	}
 	var lease *Lease
+	acquireStart := time.Now()
 	for i := 0; i < 2; i++ {
 		l, err := b.Pool.Acquire(ctx)
 		if err != nil {
-			b.logf("Error solving Turnstile: %v", err)
+			b.log(ctx, slog.LevelError, "turnstile browser acquire failed", "url", sanitizeURLForLog(req.URL), "error", safeErrorForLog(err), "wait_ms", time.Since(acquireStart).Milliseconds())
 			return nil, nil
 		}
 		if l.Alive() {
 			lease = l
 			break
 		}
+		b.log(ctx, slog.LevelWarn, "discarding dead idle browser for turnstile", "attempt", i+1)
 		l.Release(true)
 	}
 	if lease == nil {
+		b.log(ctx, slog.LevelWarn, "no live browser available for turnstile", "url", sanitizeURLForLog(req.URL))
 		return nil, nil
 	}
+	pid := 0
+	if lb := lease.Browser(); lb != nil {
+		pid = lb.PID()
+	}
+	b.log(ctx, slog.LevelInfo, "turnstile browser acquired", "url", sanitizeURLForLog(req.URL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds())
 	jobCtx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
 	type tsRes struct {
@@ -585,26 +647,34 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 		poison = out.err != nil
 	case <-jobCtx.Done():
 		poison = true
-		out.err = fmt.Errorf("turnstile job for %s exceeded %s", req.URL, total)
+		out.err = fmt.Errorf("turnstile job for %s exceeded %s", sanitizeURLForLog(req.URL), total)
+		b.log(ctx, slog.LevelError, "turnstile job timed out; browser will be restarted", "url", sanitizeURLForLog(req.URL), "pid", pid, "timeout", total.String())
 	}
 	cancel()
 	lease.Release(poison)
 	if out.err != nil {
-		b.logf("Error solving Turnstile for %s: %v", req.URL, out.err)
+		b.log(ctx, slog.LevelError, "turnstile job failed", "url", sanitizeURLForLog(req.URL), "pid", pid, "duration_ms", time.Since(start).Milliseconds(), "error", safeErrorForLog(out.err))
 		return nil, nil
+	}
+	if out.tok != nil {
+		b.log(ctx, slog.LevelInfo, "turnstile job completed", "url", sanitizeURLForLog(req.URL), "pid", pid, "elapsed_time_s", out.tok.ElapsedTime, "cookies_count", len(out.tok.Cookies))
+	} else {
+		b.log(ctx, slog.LevelWarn, "turnstile job returned no token", "url", sanitizeURLForLog(req.URL), "pid", pid, "duration_ms", time.Since(start).Milliseconds())
 	}
 	return out.tok, nil
 }
 
 func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string, restore bool, mode string) (*BrowserData, error) {
 	b.Cache.ClearExpired()
+	b.log(ctx, slog.LevelDebug, "browser bypass starting", "mode", mode, "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "restore_cache", restore, "cache_key", key)
 	var cachedCookies map[string]string
 	if restore {
-		if cached := b.readValidCache(key, proxy); cached != nil {
+		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 			cachedCookies = cached.Cookies
+			b.log(ctx, slog.LevelInfo, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
 		}
 	}
-	proxyServer, relayed, err := b.resolveProxy(proxy)
+	proxyServer, relayed, err := b.resolveProxy(ctx, proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -613,49 +683,25 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	}
 	data, cfDetected, err := b.runJob(ctx, mode, rawURL, proxyServer, cachedCookies)
 	if err != nil {
-		b.logf("Error running browser for %s: %v", rawURL, err)
+		b.log(ctx, slog.LevelError, "browser bypass failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err))
 		return nil, nil
 	}
 	if data == nil {
+		b.log(ctx, slog.LevelWarn, "browser bypass returned no data", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", cfDetected)
 		return nil, nil
 	}
 	if !b.isTrustworthy(data.Cookies, cfDetected) {
-		b.logf("CF detected but no cf_clearance cookie -- not caching")
+		b.log(ctx, slog.LevelWarn, "cloudflare detected but cf_clearance missing; discarding result", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", cfDetected, "cookies_count", len(data.Cookies))
 		return nil, nil
 	}
 	if b.cfg.CacheEnabled {
 		var exitIP *string
 		if b.cfg.IPCheckEnabled {
-			ip := b.getExitIP(proxy)
+			ip := b.getExitIP(ctx, proxy)
 			exitIP = &ip
 		}
 		b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP)
+		b.log(ctx, slog.LevelInfo, "cookies cached", "cache_key", key, "cookies_count", len(data.Cookies), "ttl", b.cfg.CookieTTL.String(), "ip_checked", b.cfg.IPCheckEnabled)
 	}
 	return data, nil
-}
-
-// noopLogger silences tls-client internals.
-type noopLogger struct{}
-
-func (noopLogger) Debug(string, ...any) {}
-func (noopLogger) Info(string, ...any)  {}
-func (noopLogger) Warn(string, ...any)  {}
-func (noopLogger) Error(string, ...any) {}
-
-// newHTTPClient builds a Chrome-impersonating HTTP client for mirroring and downloads.
-func newHTTPClient(proxy string, timeout time.Duration, followRedirects bool) (tlsclient.HttpClient, error) {
-	opts := []tlsclient.HttpClientOption{
-		tlsclient.WithClientProfile(profiles.Chrome_150),
-		tlsclient.WithTimeoutMilliseconds(int(timeout / time.Millisecond)),
-	}
-	if timeout <= 0 {
-		opts[1] = tlsclient.WithTimeoutSeconds(30)
-	}
-	if !followRedirects {
-		opts = append(opts, tlsclient.WithNotFollowRedirects())
-	}
-	if proxy != "" {
-		opts = append(opts, tlsclient.WithProxyUrl(proxy))
-	}
-	return tlsclient.NewHttpClient(noopLogger{}, opts...)
 }

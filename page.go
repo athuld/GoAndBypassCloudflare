@@ -198,6 +198,9 @@ func (p *Page) call(ctx context.Context, method string, params any, out any) err
 
 // Eval evaluates JS in the page and returns the raw value.
 func (p *Page) Eval(ctx context.Context, expression string) (json.RawMessage, error) {
+	if p.browser.kind == browserKindCamoufox && p.browser.bridge != nil {
+		return p.browser.bridge.evalIsolated(ctx, p.targetID, expression)
+	}
 	var res struct {
 		Result struct {
 			Value json.RawMessage `json:"value"`
@@ -219,12 +222,7 @@ func (p *Page) Eval(ctx context.Context, expression string) (json.RawMessage, er
 	return res.Result.Value, nil
 }
 
-// EvalString returns the string value of a JS expression.
-func (p *Page) EvalString(ctx context.Context, expression string) (string, error) {
-	raw, err := p.Eval(ctx, expression)
-	if err != nil {
-		return "", err
-	}
+func rawJSONString(raw json.RawMessage) (string, error) {
 	var s string
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
@@ -233,6 +231,24 @@ func (p *Page) EvalString(ctx context.Context, expression string) (string, error
 		return "", err
 	}
 	return s, nil
+}
+
+// EvalString returns the string value of a JS expression.
+func (p *Page) EvalString(ctx context.Context, expression string) (string, error) {
+	raw, err := p.Eval(ctx, expression)
+	if err != nil {
+		return "", err
+	}
+	return rawJSONString(raw)
+}
+
+// EvalMainWorld evaluates an expression in the page's real global for Camoufox;
+// Chromium uses its regular evaluation path.
+func (p *Page) EvalMainWorld(ctx context.Context, expression string) (json.RawMessage, error) {
+	if p.browser.kind == browserKindCamoufox && p.browser.bridge != nil {
+		return p.browser.bridge.evalMainWorld(ctx, p.targetID, expression)
+	}
+	return p.Eval(ctx, expression)
 }
 
 // SetUserAgent overrides the page user agent (used when a context has none).
@@ -564,6 +580,9 @@ func (p *Page) clickCandidate(ctx context.Context, c *checkboxCandidate) bool {
 
 // ClickTurnstile finds and clicks the Turnstile checkbox, returning false when none exists.
 func (p *Page) ClickTurnstile(ctx context.Context) bool {
+	if p.browser.kind == browserKindCamoufox && p.browser.bridge != nil {
+		return p.browser.bridge.clickTurnstile(ctx, p.targetID)
+	}
 	attached := []string{}
 	defer func() {
 		for _, s := range attached {
@@ -583,11 +602,17 @@ func (p *Page) FetchInPage(ctx context.Context, rawURL string, maxBytes int64) (
 	expr := fmt.Sprintf(`(async()=>{
 		try {
 			const r = await fetch(%s, {credentials:'include', redirect:'follow'});
-			const b = await r.arrayBuffer();
-			if (b.byteLength > %d) return JSON.stringify({error:'too large', size:b.byteLength});
-			const u = new Uint8Array(b); let bin = ''; const chunk = 0x8000;
-			for (let i = 0; i < u.length; i += chunk) { bin += String.fromCharCode.apply(null, u.subarray(i, i + chunk)); }
-			return JSON.stringify({status:r.status, type:r.headers.get('content-type') || '', url:r.url, body:btoa(bin)});
+			const blob = await r.blob();
+			if (blob.size > %d) return JSON.stringify({error:'too large', size:blob.size});
+			const dataUrl = await new Promise((res, rej) => {
+				const fr = new FileReader();
+				fr.onload = () => res(String(fr.result));
+				fr.onerror = () => rej(fr.error || new Error('file reader failed'));
+				fr.readAsDataURL(blob);
+			});
+			const comma = dataUrl.indexOf(',');
+			const body = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+			return JSON.stringify({status:r.status, type:r.headers.get('content-type') || '', url:r.url, body});
 		} catch (e) { return JSON.stringify({error:String(e)}); }
 	})()`, u, maxBytes)
 	raw, err := p.Eval(ctx, expr)

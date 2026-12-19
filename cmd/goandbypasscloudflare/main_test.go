@@ -9,6 +9,7 @@ import (
 func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9123")
 	t.Setenv("CF_BROWSERS", "5")
+	t.Setenv("CF_LOG_LEVEL", "")
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -18,6 +19,17 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.headless || cfg.enableCache || cfg.authToken != "" {
 		t.Fatalf("unexpected default toggles: %+v", cfg)
+	}
+}
+
+func TestParseFlagsLogLevelEnvDefault(t *testing.T) {
+	t.Setenv("CF_LOG_LEVEL", "warn")
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.logLevel != "warn" {
+		t.Fatalf("expected log level from env, got %q", cfg.logLevel)
 	}
 }
 
@@ -36,8 +48,9 @@ func TestParseFlagsOverridesAndRejectsZeroBrowsers(t *testing.T) {
 	}
 	applyEnv(cfg)
 	if os.Getenv("CF_BROWSERS") != "4" || os.Getenv("CF_HEADLESS") != "true" ||
-		os.Getenv("CF_CACHE_ENABLED") != "true" || os.Getenv("CF_AUTH_TOKEN") != "tok" {
-		t.Fatalf("env not applied: %q %q %q %q", os.Getenv("CF_BROWSERS"), os.Getenv("CF_HEADLESS"), os.Getenv("CF_CACHE_ENABLED"), os.Getenv("CF_AUTH_TOKEN"))
+		os.Getenv("CF_CACHE_ENABLED") != "true" || os.Getenv("CF_AUTH_TOKEN") != "tok" ||
+		os.Getenv("CF_LOG_LEVEL") != "debug" {
+		t.Fatalf("env not applied: %q %q %q %q %q", os.Getenv("CF_BROWSERS"), os.Getenv("CF_HEADLESS"), os.Getenv("CF_CACHE_ENABLED"), os.Getenv("CF_AUTH_TOKEN"), os.Getenv("CF_LOG_LEVEL"))
 	}
 
 	for _, args := range [][]string{{"--browsers", "0"}, {"--port", "70000"}, {"--workers", "0"}, {"extra"}} {

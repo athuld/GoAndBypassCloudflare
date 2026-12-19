@@ -4,7 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -43,6 +43,7 @@ type CookieCache struct {
 	file    string
 	enabled bool
 	ttl     time.Duration
+	logger  *slog.Logger
 }
 
 // NewCookieCache creates a cache. When disabled it never touches the disk.
@@ -54,11 +55,19 @@ func NewCookieCache(file string, enabled bool, ttl ...time.Duration) *CookieCach
 	if len(ttl) > 0 && ttl[0] > 0 {
 		d = ttl[0]
 	}
-	c := &CookieCache{entries: map[string]*CacheEntry{}, file: file, enabled: enabled, ttl: d}
+	c := &CookieCache{entries: map[string]*CacheEntry{}, file: file, enabled: enabled, ttl: d, logger: slog.Default()}
 	if enabled {
 		c.load()
 	}
 	return c
+}
+
+func (c *CookieCache) logError(msg string, err error) {
+	logger := c.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error(msg, "cache_file", c.file, "error", safeErrorForLog(err))
 }
 
 func pyISOTime(t time.Time) string {
@@ -79,13 +88,13 @@ func (c *CookieCache) load() {
 	raw, err := os.ReadFile(c.file)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			log.Printf("cache: failed to load %s: %v", c.file, err)
+			c.logError("cache load failed", err)
 		}
 		return
 	}
 	var disk map[string]*CacheEntry
 	if err := json.Unmarshal(raw, &disk); err != nil {
-		log.Printf("cache: invalid cache file %s: %v", c.file, err)
+		c.logError("cache file invalid", err)
 		return
 	}
 	c.mu.Lock()
@@ -113,7 +122,7 @@ func (c *CookieCache) saveLocked() {
 	}
 	data, err := json.MarshalIndent(c.entries, "", "  ")
 	if err != nil {
-		log.Printf("cache: failed to encode cache: %v", err)
+		c.logError("cache encode failed", err)
 		return
 	}
 	dir := filepath.Dir(c.file)
@@ -122,7 +131,7 @@ func (c *CookieCache) saveLocked() {
 	}
 	tmp, err := os.CreateTemp(dir, ".cf_cache.*.tmp")
 	if err != nil {
-		log.Printf("cache: failed to save cache file: %v", err)
+		c.logError("cache save failed", err)
 		return
 	}
 	tmpName := tmp.Name()
@@ -132,22 +141,22 @@ func (c *CookieCache) saveLocked() {
 	}
 	if _, err := tmp.Write(data); err != nil {
 		cleanup()
-		log.Printf("cache: failed to save cache file: %v", err)
+		c.logError("cache save failed", err)
 		return
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
-		log.Printf("cache: failed to save cache file: %v", err)
+		c.logError("cache save failed", err)
 		return
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpName)
-		log.Printf("cache: failed to save cache file: %v", err)
+		c.logError("cache save failed", err)
 		return
 	}
 	if err := os.Rename(tmpName, c.file); err != nil {
 		os.Remove(tmpName)
-		log.Printf("cache: failed to save cache file: %v", err)
+		c.logError("cache save failed", err)
 	}
 }
 

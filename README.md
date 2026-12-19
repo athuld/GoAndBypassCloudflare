@@ -1,11 +1,12 @@
 # GoAndBypassCloudflare
 
-GoAndBypassCloudflare runs Cloudflare challenges in a reused pool of Brave browsers over raw CDP and exposes them through an HTTP API and an importable Go package. Sessions are isolated in disposable browser contexts, so concurrent requests and per-request proxies work without restarting the browser.
+GoAndBypassCloudflare runs Cloudflare challenges in a reused pool of Camoufox browsers (with optional CloakBrowser/Chromium overrides) and exposes them through an HTTP API and an importable Go package. Sessions are isolated in disposable browser contexts, so concurrent requests and per-request proxies work without restarting the browser.
 
 - Clearance cookies, rendered HTML, raw response bytes and Turnstile tokens: `/cookies`, `/html`, `/fetch`, `/turnstile`
-- Request mirroring on any path and HTTP method with a Chrome TLS fingerprint
+- Request mirroring on any path and HTTP method with browser-matched TLS/HTTP2/HTTP3 fingerprints via httpcloak (Firefox profile for Camoufox, Chrome for Chromium-family fallbacks)
 - Pool and cache controls: `/browsers`, `/cache/stats`, `/cache/clear`
-- Pure Go server, CDP client, cookie cache, proxy relay and TLS-impersonating mirror client
+- Pure Go server, CDP client, embedded Juggler bridge for Camoufox, cookie cache, proxy relay and TLS-impersonating mirror client
+- Structured request tracing with `X-Request-ID` propagation and secret redaction
 - Runs as a standalone server, a Docker container, or an importable Go package
 
 ## Docker
@@ -21,7 +22,7 @@ docker build -t goandbypasscloudflare .
 docker run --rm -p 8000:8000 --shm-size=2g goandbypasscloudflare
 ```
 
-The image installs Brave and runs it headless as a non-root user. The container listens on `PORT` (default `8000`).
+The image bundles Camoufox and runs it headless as a non-root user. Override `CAMOUFOX_VERSION` or `CAMOUFOX_URL` at build time to pin a different Camoufox build. The container listens on `PORT` (default `8000`).
 
 ```bash
 curl "http://localhost:8000/api/data" -H "x-hostname: example.com"
@@ -29,7 +30,7 @@ curl "http://localhost:8000/api/data" -H "x-hostname: example.com"
 
 ## Run locally
 
-Requires Go 1.27+ and Brave (or Chromium) installed.
+Requires Go 1.27+ and Camoufox installed. CloakBrowser or Chromium can be selected explicitly if needed.
 
 ```bash
 go build ./cmd/goandbypasscloudflare
@@ -45,6 +46,54 @@ CLI flags:
 ```
 
 The server runs in a single process; concurrency comes from the browser pool. `--workers` is accepted for multi-worker deployment templates.
+
+## Browser engines
+
+The browser is selected automatically in this order:
+
+1. `CF_BROWSER_PATH` (explicit executable)
+2. `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`
+3. `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the newest Camoufox build in `CAMOUFOX_CACHE_DIR` / `~/.cache/camoufox` (or the platform cache directory)
+4. `CLOAKBROWSER_BINARY_PATH`, then newest `chromium-<version>*/chrome` under `CLOAKBROWSER_CACHE_DIR` (default `~/.cloakbrowser/`)
+
+Camoufox is the default engine. Mirroring automatically uses httpcloak's Firefox TLS/HTTP2 fingerprint to match the browser session; Chromium-family overrides use the Chrome profile. Set `CF_TLS_PROFILE` to override the httpcloak preset.
+
+### Camoufox
+
+Camoufox is a Firefox-based anti-detect browser that speaks Firefox's Juggler protocol rather than CDP. GoAndBypassCloudflare embeds a pure-Go Juggler-to-CDP bridge (based on `github.com/VulpineOS/foxbridge`) and extends it for per-context proxies, context cookies, main-world evaluation and Turnstile clicking. Cloudflare challenges, `/cookies`, `/html`, `/fetch`, mirroring and `/turnstile` all work with Camoufox.
+
+```bash
+export CAMOUFOX_BINARY_PATH="$HOME/.cache/camoufox/camoufox-bin"
+./goandbypasscloudflare --browsers 3
+```
+
+If Camoufox is already in its standard cache directory it is detected without setting any variable. Firefox is configured with fail-closed proxy preferences (no direct fallback, no proxy bypass for localhost, SOCKS remote DNS) and each request receives its own proxy via the Juggler per-context proxy API.
+
+The Docker image bundles Camoufox by default (Debian bookworm-compatible build). To use a locally cached Camoufox build instead, mount it over `/opt/camoufox` with the override file:
+
+```bash
+CAMOUFOX_DIR="$HOME/.cache/camoufox" \
+  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d --build
+```
+
+The Docker image runs headless; leave `--headless` off when running locally with a display for the best stealth.
+
+### CloakBrowser
+
+CloakBrowser's stealth Chromium binary is available as an optional override. It speaks standard CDP, so no wrapper is needed, and uses the binary's built-in source-level fingerprint spoofing. Download the CloakBrowser binary through its official installer/release and point the server at it:
+
+```bash
+export CLOAKBROWSER_BINARY_PATH="$HOME/.cloakbrowser/chromium-159.0.8154.58.1-pro/chrome"
+./goandbypasscloudflare --browsers 3
+```
+
+With Docker, mount the extracted CloakBrowser directory and select it with the Chromium override:
+
+```bash
+CLOAKBROWSER_DIR="$HOME/.cloakbrowser/chromium-159.0.8154.58.1-pro" \
+  docker compose -f docker-compose.yml -f docker-compose.cloak.yml up -d --build
+```
+
 
 ## Go package
 
@@ -94,11 +143,22 @@ tok, err := b.GetTurnstileToken(ctx, goandbypasscloudflare.TurnstileRequest{
 | `GET /html?url=&proxy=&bypassCookieCache=` | Rendered HTML after the challenge settles |
 | `GET /fetch?url=&proxy=&bypassCookieCache=` | Raw bytes with response status and content type |
 | `GET/POST /turnstile` | Solve a Turnstile widget and return a token |
+| `GET /health` | Public liveness probe: `{"status":"ok"}` |
 | `GET /browsers` | Browser pool status |
 | `GET /cache/stats`, `POST /cache/clear` | Cookie cache inspection and clearing |
-| `ANY /{path}` with `x-hostname` | Mirror any request through the cleared browser session and Chrome TLS fingerprint |
+| `ANY /{path}` with `x-hostname` | Mirror any request through the cleared browser session and browser-matched TLS fingerprint |
 
 Full request/response details are in [docs/USAGE.md](docs/USAGE.md). Environment variables and defaults are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+## Logging
+
+The server writes structured key=value logs to stderr. Each request gets a trace ID (taken from `X-Request-ID` when valid, otherwise generated) that is returned in the `X-Request-ID` response header and included as `trace_id` in every log line for that request.
+
+```text
+time=... level=INFO msg="request completed" trace_id=... method=GET path=/cookies query="url=https%3A%2F%2Fexample.com" status=200 duration_ms=842 ip=127.0.0.1 response_bytes=58
+```
+
+Logs cover request start/completion, cache hits and stores, proxy/relay setup, browser acquire and job phases, challenge and Turnstile progress, mirror cookies, retries and responses. Set `--log-level debug` or `CF_LOG_LEVEL=debug` to include request start, cache lookups, browser context and mirror attempt details. Proxy passwords, auth tokens, cookies and sensitive query parameters are redacted.
 
 ## Tests
 
@@ -108,7 +168,7 @@ go test -race ./...
 docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
 ```
 
-Browser integration tests use a local Brave/Chromium binary when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. The optional live Turnstile test uses Cloudflare's dummy keys and runs with `CF_TEST_TURNSTILE_LIVE=1 go test -run TestLiveTurnstileDummyKeys ./...`.
+Browser integration tests use the local Camoufox (or explicitly configured CloakBrowser/Chromium) binary when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. The optional live Turnstile test uses Cloudflare's dummy keys and runs with `CF_TEST_TURNSTILE_LIVE=1 go test -run TestLiveTurnstileDummyKeys ./...`. Live tests against real Cloudflare-protected sites (`radar.cloudflare.com` and `nowsecure.nl`) run with `CF_TEST_REAL_SITES=1 go test -run TestLiveRealCloudflareSites ./...`.
 
 ## License
 

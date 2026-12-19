@@ -10,6 +10,34 @@ import (
 
 var blockMarkers = []string{"you have been blocked", "sorry, you have been blocked", "error 1020", "access denied"}
 
+var challengeMarkers = []string{
+	"just a moment",
+	"please complete the captcha",
+	"checking your browser",
+	"enable javascript and cookies to continue",
+	"_cf_chl_opt",
+	"cf_chl_",
+	"cf-chl-",
+}
+
+func isChallengeDocument(title, html string) bool {
+	if strings.Contains(strings.ToLower(title), "just a moment") {
+		return true
+	}
+	lowered := strings.ToLower(html)
+	for _, marker := range challengeMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	for _, marker := range blockMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // ChallengeResult captures the outcome of navigating through a Cloudflare interstitial.
 type ChallengeResult struct {
 	Success    bool
@@ -23,7 +51,8 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 	if err != nil {
 		return false
 	}
-	if strings.Contains(strings.ToLower(title), "just a moment") {
+	lowerTitle := strings.ToLower(title)
+	if strings.Contains(lowerTitle, "just a moment") || strings.Contains(lowerTitle, "attention required") {
 		return false
 	}
 	html, err := p.HTML(ctx)
@@ -31,7 +60,10 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 		return false
 	}
 	lowered := strings.ToLower(html)
-	if strings.Contains(lowered, "please complete the captcha") {
+	if strings.Contains(lowered, "please complete the captcha") ||
+		strings.Contains(lowered, "enable javascript and cookies to continue") ||
+		strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_") ||
+		strings.Contains(lowered, "cf-chl-") {
 		return false
 	}
 	for _, marker := range blockMarkers {
@@ -42,6 +74,40 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 	return true
 }
 
+func hasClearanceCookie(p *Page) bool {
+	if p == nil || p.ctx == nil {
+		return false
+	}
+	cookies, err := p.ctx.GetCookies()
+	return err == nil && cookies["cf_clearance"] != ""
+}
+
+func waitForClearanceCookie(ctx context.Context, p *Page, max time.Duration) bool {
+	if hasClearanceCookie(p) {
+		return true
+	}
+	if max <= 0 {
+		max = 5 * time.Second
+	}
+	deadline := time.Now().Add(max)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(150 * time.Millisecond):
+		}
+		if hasClearanceCookie(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func challengeArtifacts(html string) bool {
+	lowered := strings.ToLower(html)
+	return strings.Contains(lowered, "challenge-platform") || strings.Contains(lowered, "cf_chl") || strings.Contains(lowered, "cf-chl")
+}
+
 // Solve navigates to rawURL and handles Cloudflare challenge pages until they clear or time out.
 func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(string, ...any)) ChallengeResult {
 	if logf == nil {
@@ -49,27 +115,63 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	}
 	cfDetected := false
 	status := 200
+	logf("Navigating to %s", sanitizeURLForLog(rawURL))
 	if err := p.Navigate(ctx, rawURL, 30*time.Second); err != nil {
-		logf("Navigation failed: %v", err)
+		logf("Navigation failed: %s", safeErrorForLog(err))
 		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
 	}
 	status = p.NavigationStatus(ctx)
 	if status == 0 {
 		status = 200
 	}
-	pageURL, _ := p.URL(ctx)
-	if strings.HasPrefix(pageURL, "chrome-error://") || pageURL == "about:blank" {
-		logf("Navigation failed (proxy or network error) for %s", rawURL)
-		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
+	// A challenge page may replace about:blank a moment after the first load event.
+	urlDeadline := time.Now().Add(2 * time.Second)
+	pageURL := ""
+	for {
+		pageURL, _ = p.URL(ctx)
+		if strings.HasPrefix(pageURL, "chrome-error://") {
+			logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
+			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
+		}
+		if pageURL != "" && pageURL != "about:blank" {
+			break
+		}
+		if time.Now().After(urlDeadline) {
+			logf("Navigation failed (proxy or network error) for %s", sanitizeURLForLog(rawURL))
+			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
+		}
+		select {
+		case <-ctx.Done():
+			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
+	title, _ := p.Title(ctx)
 	html, err := p.HTML(ctx)
 	if err != nil {
+		logf("Could not read page content: %s", safeErrorForLog(err))
 		return ChallengeResult{Success: IsBypassed(ctx, p), CFDetected: cfDetected, Status: status}
 	}
-	if !strings.Contains(strings.ToLower(html), "cloudflare") {
+	if !isChallengeDocument(title, html) {
+		if challengeArtifacts(html) {
+			grace := 5 * time.Second
+			if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
+				grace = cfg.ChallengeTimeout
+			}
+			if waitForClearanceCookie(ctx, p, grace) {
+				st := p.NavigationStatus(ctx)
+				if st == 0 {
+					st = status
+				}
+				logf("Cloudflare clearance detected")
+				return ChallengeResult{Success: true, CFDetected: true, Status: st}
+			}
+		}
+		logf("No Cloudflare challenge detected for %s", sanitizeURLForLog(rawURL))
 		return ChallengeResult{Success: true, CFDetected: false, Status: status}
 	}
 	cfDetected = true
+	logf("Cloudflare challenge detected; polling for clearance")
 	deadline := time.Now().Add(cfg.ChallengeTimeout)
 	var nextClick time.Time
 	poll := cfg.ChallengePoll
@@ -78,10 +180,16 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	}
 	for {
 		if IsBypassed(ctx, p) {
+			grace := 5 * time.Second
+			if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
+				grace = cfg.ChallengeTimeout
+			}
+			waitForClearanceCookie(ctx, p, grace)
 			st := p.NavigationStatus(ctx)
 			if st == 0 {
 				st = status
 			}
+			logf("Cloudflare challenge cleared")
 			return ChallengeResult{Success: true, CFDetected: true, Status: st}
 		}
 		now := time.Now()
@@ -89,10 +197,12 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 			break
 		}
 		if !now.Before(nextClick) && p.ClickTurnstile(ctx) {
+			logf("Turnstile checkbox clicked")
 			nextClick = time.Now().Add(cfg.ClickCooldown)
 		}
 		select {
 		case <-ctx.Done():
+			logf("Challenge polling cancelled")
 			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
 		case <-time.After(poll):
 		}

@@ -16,7 +16,9 @@ successful responses. A tool with no verified response has no timing.
 - Three URLs: NopeCHA's Cloudflare demo, 1337x and EZTV.
 - Two rounds in reverse tool order. Each round sends one first request and two repeats per URL.
 - The default workload uses the same `/v1` `request.get` payload without a named session, with
-  `maxTimeout: 30000`.
+  `maxTimeout: 30000`. Byparr 2.1.0 expects `max_timeout` in seconds and ignores `maxTimeout`,
+  so the runner also sends that field to Byparr to enforce the same 30s budget. Byparr's wall
+  time can still include roughly 2s of per-request browser startup outside its timer.
 - GoAndBypassCloudflare's cache is cleared with `POST /cache/clear` before each target. Its
   browser pool is already warm, so a first request measures an empty clearance cache, not
   container or browser startup. TRAWL's Redis domain cache is cleared with `FLUSHDB`.
@@ -83,23 +85,48 @@ for arbitrary pages.
 
 ## Reproduce
 
-Use native-architecture Docker on amd64 or arm64. The runner pins multi-architecture OCI index
-digests for TRAWL, FlareSolverr and Byparr, pulls any missing images automatically, and uses the
-TRAWL image as the Bun observer carrier. Build GoAndBypassCloudflare from the repository root,
-then run the benchmark:
+Use native-architecture Docker on amd64 or arm64. Run the complete comparison from the
+repository root with one command:
 
 ```bash
-docker build -t goandbypasscloudflare:benchmark .
-python3 benchmarks/run.py \
-  --ours-image goandbypasscloudflare:benchmark \
-  --rounds 2 \
-  --timeout-ms 30000 \
-  --session-products goandbypasscloudflare trawl flaresolverr \
-  --output /tmp/gabcf-comparison
+python3 benchmarks/run.py
 ```
 
-`--dns` defaults to `1.1.1.1`; pass `--dns ""` to use Docker's default resolver. This matters
-on networks whose resolver filters target domains.
+The runner builds `goandbypasscloudflare:benchmark` from the local `Dockerfile`, pulls any
+missing competitor images automatically using pinned multi-architecture OCI index digests, and
+runs two rounds of the three-site workload with named sessions for GoAndBypassCloudflare, TRAWL
+and FlareSolverr. While it runs it shows a live single-screen terminal dashboard with the
+current service, round, target, request attempt, elapsed time and progress bars for the overall
+campaign, service and target. Raw JSON records are no longer printed to the screen.
+
+After completion the runner prints formatted terminal tables and publishes:
+
+- `benchmarks/results/latest.json` — numeric dataset, verification results and image metadata
+- `benchmarks/RESULTS.md` — regenerated Markdown report
+
+Private container logs and observer samples go to a new timestamped temporary directory whose
+path is printed at the end. Pass `--output PATH` to use a specific new private directory
+instead. The explicit output directory must not already exist.
+
+Useful options:
+
+- `--no-build` uses the existing `--ours-image` without rebuilding; `--build` forces a local
+  build when an explicit image name is also given.
+- `--no-publish` keeps `results.json` and `RESULTS.md` only in the private output directory and
+  leaves the tracked benchmark artifacts untouched.
+- `--results PATH` and `--report PATH` override the two published paths.
+- `--products`, `--session-products`, `--rounds`, `--timeout-ms`, `--idle-seconds`,
+  `--targets` and `--dns` select the workload. `--dns` defaults to `1.1.1.1`; pass `--dns ""`
+  to use Docker's default resolver. This matters on networks whose resolver filters target
+  domains.
+- `NO_COLOR=1` disables terminal colors; non-interactive output prints the final tables without
+  live animation.
+
+For example, a focused local check can skip rebuilding and publishing:
+
+```bash
+python3 benchmarks/run.py --no-build --products goandbypasscloudflare --rounds 1 --no-publish
+```
 
 Check the collector's content and destination gates with:
 
@@ -107,20 +134,13 @@ Check the collector's content and destination gates with:
 python3 benchmarks/verify_test.py
 ```
 
-The output directory must not exist. Private runtime logs and observer samples stay outside
-Git. `results.json` contains numeric measurements, public URLs, verification results and image
-metadata. Provider HTML, cookies and tokens must not be published.
+Provider HTML, cookies and tokens must not be published. The numeric dataset contains public
+URLs, measurements, verification results and image metadata only.
 
-`--targets` selects another target file; `--products` selects tools for a focused check.
-Sessions cover the first two targets. Keep configurations, targets, timeouts and workload
-sizes equal when comparing resource usage or latency.
-
-After a complete campaign, copy the dataset and regenerate the report:
+`report.py` remains available to regenerate the Markdown report from a saved dataset:
 
 ```bash
-mkdir -p benchmarks/results
-cp /tmp/gabcf-comparison/results.json benchmarks/results/latest.json
-python3 benchmarks/report.py > benchmarks/RESULTS.md
+python3 benchmarks/report.py [path/to/results.json]
 ```
 
 The runner removes only its own containers and network. It snapshots pre-existing

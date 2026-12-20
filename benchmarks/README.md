@@ -83,9 +83,10 @@ for arbitrary pages.
 
 ## Reproduce
 
-Use native-architecture Docker images. The runner pins TRAWL, FlareSolverr and Byparr image
-digests and uses the TRAWL image as the Bun observer carrier. Build GoAndBypassCloudflare from
-the repository root, then run the benchmark:
+Use native-architecture Docker on amd64 or arm64. The runner pins multi-architecture OCI index
+digests for TRAWL, FlareSolverr and Byparr, pulls any missing images automatically, and uses the
+TRAWL image as the Bun observer carrier. Build GoAndBypassCloudflare from the repository root,
+then run the benchmark:
 
 ```bash
 docker build -t goandbypasscloudflare:benchmark .

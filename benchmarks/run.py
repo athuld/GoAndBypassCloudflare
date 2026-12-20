@@ -17,8 +17,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
+# Multi-architecture OCI index digests: Docker resolves the native platform on amd64/arm64.
 TRAWL_REFERENCE = "ghcr.io/germondai/trawl@sha256:75f2a84f57b366666cfa27b641927308312c8348f7b7531ca17cfe7c20e0f6d9"
-FLARESOLVERR_REFERENCE = "ghcr.io/flaresolverr/flaresolverr@sha256:4ad0ed7de64622f9823594bf7bc237149158fca881f875aafbdd8456f6467134"
+FLARESOLVERR_REFERENCE = "ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767"
 BYPARR_REFERENCE = "ghcr.io/thephaseless/byparr@sha256:01a46a2865d9a6db5eb8ead04ec0dd33b8fbe233e8565ae70b50d4cc0af4cfb0"
 PRODUCT_ORDER = ["goandbypasscloudflare", "trawl", "flaresolverr", "byparr"]
 PRODUCT_NAMES = {
@@ -35,7 +36,22 @@ OBSERVER_FIELDS = ["memory", "working", "anon", "processes", "threads", "fds", "
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], stderr=subprocess.STDOUT).decode().strip()
+    try:
+        return subprocess.check_output(["docker", *args], stderr=subprocess.STDOUT).decode().strip()
+    except subprocess.CalledProcessError as error:
+        output = (error.output or b"").decode(errors="replace").strip()
+        detail = f": {output}" if output else ""
+        raise RuntimeError(f"docker {' '.join(args)} failed{detail}") from error
+
+
+def image_inspect(reference):
+    try:
+        raw = docker("image", "inspect", reference)
+    except RuntimeError:
+        print(json.dumps({"pulling": reference}), flush=True)
+        docker("pull", reference)
+        raw = docker("image", "inspect", reference)
+    return json.loads(raw)[0]
 
 
 def save(path, value):
@@ -425,11 +441,12 @@ def main():
                 inspect_refs.append(image_refs[product])
         inspected = {}
         for reference in inspect_refs:
-            info = json.loads(docker("image", "inspect", reference))[0]
+            info = image_inspect(reference)
             inspected[reference] = info
             if info["Architecture"] != native_arch:
                 raise RuntimeError(
-                    f"Native {native_arch} images are required; {reference} is {info['Architecture']}"
+                    f"Native {native_arch} images are required; {reference} is {info['Architecture']}. "
+                    "Use a multi-architecture image reference/digest or pass a native image override."
                 )
         for product in selected_products:
             reference = image_refs[product]
@@ -447,7 +464,7 @@ def main():
             try:
                 if docker("exec", redis, "redis-cli", "ping") == "PONG":
                     break
-            except subprocess.CalledProcessError:
+            except RuntimeError:
                 pass
             time.sleep(0.2)
         else:

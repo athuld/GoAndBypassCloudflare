@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import report
-from run import host_architecture, main, verify
+from run import host_architecture, image_inspect, main, verify
 
 
 class ContentVerification(unittest.TestCase):
@@ -62,6 +62,26 @@ class ContentVerification(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Stop before starting Redis"):
                     main()
             self.assertEqual(inspected, ["fixture:trawl", "fixture:ours"])
+
+
+class ImageHandling(unittest.TestCase):
+    def test_missing_image_is_pulled_then_inspected(self):
+        calls = []
+
+        def docker(*args):
+            calls.append(args)
+            if args == ("image", "inspect", "fixture:image") and ("pull", "fixture:image") not in calls:
+                raise RuntimeError("docker image inspect fixture:image failed: No such image")
+            if args == ("pull", "fixture:image"):
+                return "pulled"
+            return json.dumps([{"Id": "fixture", "Size": 1, "Architecture": host_architecture()}])
+
+        with patch("run.docker", side_effect=docker):
+            info = image_inspect("fixture:image")
+        self.assertEqual(info["Architecture"], host_architecture())
+        self.assertEqual(calls, [("image", "inspect", "fixture:image"),
+                                 ("pull", "fixture:image"),
+                                 ("image", "inspect", "fixture:image")])
 
 
 class ReportRendering(unittest.TestCase):

@@ -199,7 +199,7 @@ Structured key=value logs go to stderr and include `request started` / `request 
 {"status":"ok"}
 ```
 
-The Docker healthcheck and `goandbypasscloudflare healthcheck` subcommand use this route.
+The Compose healthcheck and `goandbypasscloudflare healthcheck` subcommand use this route.
 
 ## API docs
 

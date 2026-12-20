@@ -38,6 +38,15 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 	}
 }
 
+func TestFakeBrowserSuspendDoesNotSignalHost(t *testing.T) {
+	b := fakeBrowser(1)
+	b.Suspend()
+	b.Resume()
+	if got := b.browserProcessTree(); len(got) != 0 {
+		t.Fatalf("fake browser must not resolve a real process tree: %v", got)
+	}
+}
+
 func TestBrowserArgsAndExplicitBrowser(t *testing.T) {
 	args := browserArgs("en-US")
 	joined := strings.Join(args, "\n")

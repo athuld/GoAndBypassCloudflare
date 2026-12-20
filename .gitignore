@@ -2,4 +2,6 @@ cf_cookie_cache.json
 .cf_cache.*.tmp
 /goandbypasscloudflare
 *.test
+__pycache__/
+*.pyc
 .DS_Store

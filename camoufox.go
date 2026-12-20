@@ -88,23 +88,22 @@ func silenceFoxbridgeLogs() {
 func ensureCamouMainWorld() {
 	camouEnvMu.Lock()
 	defer camouEnvMu.Unlock()
-	base := map[string]any{}
+	base := defaultCamoufoxConfig()
 	if raw := strings.TrimSpace(os.Getenv("CAMOU_CONFIG")); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &base)
-	}
-	if raw := strings.TrimSpace(os.Getenv("CAMOU_CONFIG_1")); raw != "" {
-		variant := map[string]any{}
-		if json.Unmarshal([]byte(raw), &variant) == nil {
-			for k, v := range base {
-				if _, ok := variant[k]; !ok {
-					variant[k] = v
-				}
+		override := map[string]any{}
+		if json.Unmarshal([]byte(raw), &override) == nil {
+			for k, v := range override {
+				base[k] = v
 			}
-			base = variant
 		}
 	}
-	if base == nil {
-		base = map[string]any{}
+	if raw := strings.TrimSpace(os.Getenv("CAMOU_CONFIG_1")); raw != "" {
+		override := map[string]any{}
+		if json.Unmarshal([]byte(raw), &override) == nil {
+			for k, v := range override {
+				base[k] = v
+			}
+		}
 	}
 	base["allowMainWorld"] = true
 	base["forceScopeAccess"] = true
@@ -143,20 +142,92 @@ func freeTCPPort() (int, error) {
 // writeCamoufoxStartupPrefs applies prefs that Gecko reads during startup
 // before Juggler's Browser.enable can take effect. The cross-origin opener
 // pref keeps challenge iframes accessible to the page-level checkbox finder.
+// CAMOU_PREFS / CAMOU_PREFS_1 JSON objects, as produced by the Camoufox
+// launcher, are applied first so custom fingerprint prefs are preserved.
 func writeCamoufoxStartupPrefs(profile string) error {
 	if profile == "" {
 		return nil
 	}
-	content := "user_pref(\"browser.tabs.remote.useCrossOriginOpenerPolicy\", false);\n" +
-		"user_pref(\"dom.ipc.processCount\", 1);\n" +
-		"user_pref(\"dom.ipc.contentProcessCount\", 1);\n" +
-		"user_pref(\"dom.ipc.processPrelaunch\", false);\n" +
-		"user_pref(\"media.peerconnection.enabled\", false);\n" +
-		"user_pref(\"permissions.default.geo\", 1);\n" +
-		"user_pref(\"permissions.default.image\", 1);\n" +
-		"user_pref(\"webgl.force-enabled\", true);\n" +
-		"user_pref(\"webgl.enable-webgl2\", true);\n"
-	return os.WriteFile(filepath.Join(profile, "user.js"), []byte(content), 0o600)
+	prefs := defaultCamoufoxPrefs()
+	for _, name := range []string{"CAMOU_PREFS", "CAMOU_PREFS_1"} {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if raw == "" {
+			continue
+		}
+		parsed := map[string]any{}
+		if json.Unmarshal([]byte(raw), &parsed) != nil {
+			continue
+		}
+		for k, v := range parsed {
+			prefs[k] = v
+		}
+	}
+	prefs["browser.tabs.remote.useCrossOriginOpenerPolicy"] = false
+	prefs["dom.ipc.processCount"] = 1
+	prefs["dom.ipc.contentProcessCount"] = 1
+	prefs["dom.ipc.processPrelaunch"] = false
+	prefs["media.peerconnection.enabled"] = false
+	prefs["permissions.default.geo"] = 1
+	prefs["permissions.default.image"] = 1
+	prefs["webgl.force-enabled"] = true
+	prefs["webgl.enable-webgl2"] = true
+	names := make([]string, 0, len(prefs))
+	for k := range prefs {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, k := range names {
+		raw, err := json.Marshal(prefs[k])
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "user_pref(%q, %s);\n", k, raw)
+	}
+	// Camoufox's camoufox.cfg applies CAMOU_PREFS_* at startup, before Gecko's
+	// profile/user.js handling. Pass the same merged prefs through both paths
+	// so startup-sensitive prefs (process counts, telemetry, proxy) take effect
+	// early instead of racing browser initialization.
+	if encoded, err := json.Marshal(prefs); err == nil {
+		camouEnvMu.Lock()
+		for i := 2; i <= 16; i++ {
+			key := fmt.Sprintf("CAMOU_PREFS_%d", i)
+			if os.Getenv(key) == "" {
+				break
+			}
+			_ = os.Unsetenv(key)
+		}
+		chunkSize := 32767
+		for i, chunk := range chunkString(string(encoded), chunkSize) {
+			_ = os.Setenv(fmt.Sprintf("CAMOU_PREFS_%d", i+1), chunk)
+		}
+		camouEnvMu.Unlock()
+	}
+	return os.WriteFile(filepath.Join(profile, "user.js"), []byte(b.String()), 0o600)
+}
+
+// chunkString splits ASCII JSON across environment variables without splitting
+// multi-byte UTF-8 sequences. Pref JSON is ASCII-escaped or small enough for one chunk.
+func chunkString(value string, size int) []string {
+	if size <= 0 || len(value) <= size {
+		return []string{value}
+	}
+	var out []string
+	for len(value) > size {
+		cut := size
+		for cut > 0 && value[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		if cut == 0 {
+			cut = size
+		}
+		out = append(out, value[:cut])
+		value = value[cut:]
+	}
+	if value != "" {
+		out = append(out, value)
+	}
+	return out
 }
 
 func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, string, error) {
@@ -165,6 +236,7 @@ func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, stri
 		return nil, "", fmt.Errorf("allocate camoufox bridge port: %w", err)
 	}
 	ensureCamouMainWorld()
+	ensureCamoufoxFontConfig(bin)
 	if err := writeCamoufoxStartupPrefs(profile); err != nil {
 		return nil, "", fmt.Errorf("write camoufox startup prefs: %w", err)
 	}

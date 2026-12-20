@@ -51,19 +51,19 @@ func newHTTPClientWithPreset(proxy string, timeout time.Duration, followRedirect
 	return &httpcloakDoer{client: hclient.NewClient(preset, opts...), plain: plain}, nil
 }
 
-func (d *httpcloakDoer) doPlain(req *fhttp.Request) (*fhttp.Response, error) {
+func (d *httpcloakDoer) doPlainWithURL(req *fhttp.Request) (*fhttp.Response, string, error) {
 	var body io.Reader
 	if req.Body != nil {
 		data, err := io.ReadAll(req.Body)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		req.Body.Close()
 		body = bytes.NewReader(data)
 	}
 	hreq, err := http.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), body)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for key, values := range req.Header {
 		for _, value := range values {
@@ -72,11 +72,15 @@ func (d *httpcloakDoer) doPlain(req *fhttp.Request) (*fhttp.Response, error) {
 	}
 	resp, err := d.plain.Do(hreq)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	header := make(fhttp.Header, len(resp.Header))
 	for key, values := range resp.Header {
 		header[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
+	}
+	finalURL := req.URL.String()
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
 	}
 	return &fhttp.Response{
 		Status:     resp.Status,
@@ -87,12 +91,18 @@ func (d *httpcloakDoer) doPlain(req *fhttp.Request) (*fhttp.Response, error) {
 		Header:     header,
 		Body:       resp.Body,
 		Request:    req,
-	}, nil
+	}, finalURL, nil
 }
 
 func (d *httpcloakDoer) Do(req *fhttp.Request) (*fhttp.Response, error) {
+	resp, _, err := d.doWithFinalURL(req)
+	return resp, err
+}
+
+// doWithFinalURL performs the request and also returns the URL after redirects.
+func (d *httpcloakDoer) doWithFinalURL(req *fhttp.Request) (*fhttp.Response, string, error) {
 	if strings.EqualFold(req.URL.Scheme, "http") {
-		return d.doPlain(req)
+		return d.doPlainWithURL(req)
 	}
 	headers := make(map[string][]string, len(req.Header))
 	for key, values := range req.Header {
@@ -110,12 +120,16 @@ func (d *httpcloakDoer) Do(req *fhttp.Request) (*fhttp.Response, error) {
 	}
 	resp, err := d.client.Do(req.Context(), hreq)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	header := make(fhttp.Header, len(resp.Headers))
 	for key, values := range resp.Headers {
 		canonical := http.CanonicalHeaderKey(key)
 		header[canonical] = append(header[canonical], values...)
+	}
+	finalURL := resp.FinalURL
+	if finalURL == "" {
+		finalURL = req.URL.String()
 	}
 	return &fhttp.Response{
 		Status:     fmt.Sprintf("%d %s", resp.StatusCode, http.StatusText(resp.StatusCode)),
@@ -126,7 +140,7 @@ func (d *httpcloakDoer) Do(req *fhttp.Request) (*fhttp.Response, error) {
 		Header:     header,
 		Body:       resp.Body,
 		Request:    req,
-	}, nil
+	}, finalURL, nil
 }
 
 func (d *httpcloakDoer) Close() {

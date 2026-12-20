@@ -1,0 +1,4583 @@
+{
+  "method": {
+    "date": "2026-12-20",
+    "host": "Linux x86_64 / Docker",
+    "platform": "linux/amd64",
+    "endpoint": "/v1",
+    "maxTimeoutMs": 30000,
+    "rounds": 2,
+    "requestsPerSitePerRound": 3,
+    "memoryLimit": null,
+    "shmMiB": 1024,
+    "cpuQuota": null,
+    "samplingMs": 250,
+    "idleSeconds": 10,
+    "dns": "1.1.1.1",
+    "goandbypasscloudflareProfile": {
+      "pool": 1,
+      "headless": true,
+      "cache": true,
+      "browser": "bundled Camoufox",
+      "idleSuspend": true
+    },
+    "trawlProfile": {
+      "pool": 1,
+      "headful": 0,
+      "blockAds": false,
+      "contentProcesses": 1,
+      "hardwareConcurrency": 4,
+      "cache": "Redis"
+    },
+    "flaresolverrProfile": "published defaults",
+    "byparrProfile": "published defaults",
+    "cache": "GoAndBypassCloudflare POST /cache/clear and TRAWL Redis FLUSHDB before each site; FlareSolverr and Byparr reuse a fresh container per round",
+    "cpuAndMemoryScope": "Application container; TRAWL Redis costs are also recorded separately and included in TRAWL totals",
+    "idle": "Sampled after container readiness and browser pool warm-up, before target traffic",
+    "sessions": {
+      "products": [
+        "goandbypasscloudflare",
+        "trawl",
+        "flaresolverr"
+      ],
+      "sites": [
+        "cloudflare-demo",
+        "1337x"
+      ]
+    },
+    "sources": {
+      "run.py": "6db206e509279da82085c296718b87f83b1e176f13105dbf0a1746f882a7836f",
+      "observer.ts": "f246c1bbddda324afcd97e24104709da66cb2f507f6ab5615c83be19c410abe7",
+      "report.py": "47caac3b22981dfd5ebd99896b9086be890b1c2d354da6614c43f102533f04d3"
+    },
+    "targetFileSha256": "4a78e81e7005da47ad263175a009faf51a3aa8754229a464cc30f0a184720384"
+  },
+  "products": {
+    "goandbypasscloudflare": {
+      "name": "GoAndBypassCloudflare",
+      "imageId": "sha256:a9d6458e95dbbee86bf903e83a8ef30ccfd30668fdc2b5717b0b67993c4c4a4b",
+      "reference": "goandbypasscloudflare:benchmark",
+      "imageBytes": 3183940775,
+      "architecture": "amd64"
+    },
+    "trawl": {
+      "name": "TRAWL economy",
+      "imageId": "sha256:0fa1b0778091066a0cfa610981db77a245d269ba1000d07de56c41106afdeb78",
+      "reference": "ghcr.io/germondai/trawl@sha256:75f2a84f57b366666cfa27b641927308312c8348f7b7531ca17cfe7c20e0f6d9",
+      "imageBytes": 2468788535,
+      "architecture": "amd64"
+    },
+    "flaresolverr": {
+      "name": "FlareSolverr",
+      "imageId": "sha256:cd2872fa4a3e0bb10acee4063771adeba71feb8bf75311dd481a7a1ce3c32d36",
+      "reference": "ghcr.io/flaresolverr/flaresolverr@sha256:4ad0ed7de64622f9823594bf7bc237149158fca881f875aafbdd8456f6467134",
+      "imageBytes": 735164137,
+      "architecture": "amd64"
+    },
+    "byparr": {
+      "name": "Byparr",
+      "imageId": "sha256:94f681de80c75b23e2b86715ae781e83e47c5302e4f204284adf8b732c9af7f9",
+      "reference": "ghcr.io/thephaseless/byparr@sha256:01a46a2865d9a6db5eb8ead04ec0dd33b8fbe233e8565ae70b50d4cc0af4cfb0",
+      "imageBytes": 2751639844,
+      "architecture": "amd64"
+    }
+  },
+  "sites": [
+    {
+      "id": "cloudflare-demo",
+      "name": "nopecha.com/demo/cloudflare",
+      "url": "https://nopecha.com/demo/cloudflare",
+      "protection": "Cloudflare",
+      "expected": "NopeCHA.*(Cloudflare|Demo)|Cloudflare.*NopeCHA",
+      "expectedPaths": [
+        "/demo/cloudflare",
+        "/demo"
+      ]
+    },
+    {
+      "id": "1337x",
+      "name": "1337x.to",
+      "url": "https://1337x.to/",
+      "protection": "Cloudflare",
+      "expected": "1337x.*(Search|Torrents)|Search.*Torrents"
+    },
+    {
+      "id": "eztv",
+      "name": "eztvx.to/home",
+      "url": "https://eztvx.to/home",
+      "protection": "Cloudflare",
+      "expected": "<title>[^<]*EZTV"
+    }
+  ],
+  "requests": [
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 7833,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 9.737067,
+      "oomKills": 0,
+      "peak": {
+        "memory": 795947008,
+        "working": 750215168,
+        "anon": 701288448,
+        "processes": 10,
+        "threads": 223,
+        "fds": 377,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.78515625,
+        0.97265625,
+        0.52001953125
+      ],
+      "hostLoadAfter": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 37,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.00249,
+      "oomKills": 0,
+      "peak": {
+        "memory": 735412224,
+        "working": 686993408,
+        "anon": 638038016,
+        "processes": 10,
+        "threads": 223,
+        "fds": 377,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ],
+      "hostLoadAfter": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 39,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002035,
+      "oomKills": 0,
+      "peak": {
+        "memory": 735412224,
+        "working": 686993408,
+        "anon": 638066688,
+        "processes": 10,
+        "threads": 223,
+        "fds": 380,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ],
+      "hostLoadAfter": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 6227,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.279063,
+      "oomKills": 0,
+      "peak": {
+        "memory": 773439488,
+        "working": 724852736,
+        "anon": 675004416,
+        "processes": 10,
+        "threads": 228,
+        "fds": 377,
+        "pids": 228
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.72216796875,
+        0.97314453125,
+        0.52294921875
+      ],
+      "hostLoadAfter": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 36,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002559,
+      "oomKills": 0,
+      "peak": {
+        "memory": 773439488,
+        "working": 724852736,
+        "anon": 675479552,
+        "processes": 10,
+        "threads": 220,
+        "fds": 370,
+        "pids": 220
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ],
+      "hostLoadAfter": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 36,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002403,
+      "oomKills": 0,
+      "peak": {
+        "memory": 773439488,
+        "working": 724656128,
+        "anon": 675479552,
+        "processes": 10,
+        "threads": 220,
+        "fds": 370,
+        "pids": 220
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ],
+      "hostLoadAfter": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 5650,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 7.224687,
+      "oomKills": 0,
+      "peak": {
+        "memory": 773431296,
+        "working": 724647936,
+        "anon": 675479552,
+        "processes": 10,
+        "threads": 220,
+        "fds": 374,
+        "pids": 220
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.75830078125,
+        1.00634765625,
+        0.53955078125
+      ],
+      "hostLoadAfter": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 51,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.006068,
+      "oomKills": 0,
+      "peak": {
+        "memory": 753844224,
+        "working": 704380928,
+        "anon": 655785984,
+        "processes": 10,
+        "threads": 217,
+        "fds": 372,
+        "pids": 217
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ],
+      "hostLoadAfter": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 512,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.012536,
+      "oomKills": 0,
+      "peak": {
+        "memory": 753844224,
+        "working": 704380928,
+        "anon": 655785984,
+        "processes": 10,
+        "threads": 217,
+        "fds": 374,
+        "pids": 217
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ],
+      "hostLoadAfter": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 6888,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.130729,
+      "oomKills": 0,
+      "peak": {
+        "memory": 752316416,
+        "working": 702853120,
+        "anon": 654336000,
+        "processes": 10,
+        "threads": 229,
+        "fds": 394,
+        "pids": 229
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.77783203125,
+        1.02294921875,
+        0.5478515625
+      ],
+      "hostLoadAfter": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1355,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.052594,
+      "oomKills": 0,
+      "peak": {
+        "memory": 733212672,
+        "working": 682987520,
+        "anon": 633593856,
+        "processes": 10,
+        "threads": 220,
+        "fds": 386,
+        "pids": 220
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ],
+      "hostLoadAfter": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 1115,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.011643,
+      "oomKills": 0,
+      "peak": {
+        "memory": 732696576,
+        "working": 682471424,
+        "anon": 632336384,
+        "processes": 10,
+        "threads": 220,
+        "fds": 385,
+        "pids": 220
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ],
+      "hostLoadAfter": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 5815,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 7.725784,
+      "oomKills": 0,
+      "peak": {
+        "memory": 759005184,
+        "working": 708390912,
+        "anon": 659128320,
+        "processes": 10,
+        "threads": 229,
+        "fds": 384,
+        "pids": 229
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.953125,
+        1.08740234375,
+        0.57421875
+      ],
+      "hostLoadAfter": [
+        1.80029296875,
+        1.08447265625,
+        0.57861328125
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 449,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.023176,
+      "oomKills": 0,
+      "peak": {
+        "memory": 759496704,
+        "working": 708882432,
+        "anon": 659128320,
+        "processes": 10,
+        "threads": 221,
+        "fds": 383,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.80029296875,
+        1.08447265625,
+        0.57861328125
+      ],
+      "hostLoadAfter": [
+        1.80029296875,
+        1.08447265625,
+        0.57861328125
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 368,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.004645,
+      "oomKills": 0,
+      "peak": {
+        "memory": 758177792,
+        "working": 707551232,
+        "anon": 657874944,
+        "processes": 10,
+        "threads": 221,
+        "fds": 382,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.80029296875,
+        1.08447265625,
+        0.57861328125
+      ],
+      "hostLoadAfter": [
+        1.80029296875,
+        1.08447265625,
+        0.57861328125
+      ]
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 13558,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 12.896513,
+      "oomKills": 0,
+      "peak": {
+        "memory": 993427456,
+        "working": 951324672,
+        "anon": 922710016,
+        "processes": 10,
+        "threads": 211,
+        "fds": 345,
+        "pids": 211
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.35107421875,
+        1.029296875,
+        0.57080078125
+      ],
+      "hostLoadAfter": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "redisCpuSeconds": 0.083961,
+      "redisPeakMemory": 14012416,
+      "redisPeakWorking": 14008320
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1665,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.351003,
+      "oomKills": 0,
+      "peak": {
+        "memory": 660312064,
+        "working": 616636416,
+        "anon": 592285696,
+        "processes": 9,
+        "threads": 178,
+        "fds": 299,
+        "pids": 178
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "hostLoadAfter": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "redisCpuSeconds": 0.00695,
+      "redisPeakMemory": 11329536,
+      "redisPeakWorking": 11325440
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 828,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.077719,
+      "oomKills": 0,
+      "peak": {
+        "memory": 650461184,
+        "working": 607092736,
+        "anon": 582688768,
+        "processes": 9,
+        "threads": 176,
+        "fds": 293,
+        "pids": 176
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "hostLoadAfter": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "redisCpuSeconds": 0.004344,
+      "redisPeakMemory": 11325440,
+      "redisPeakWorking": 11321344
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 8609,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.884742,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1027874816,
+        "working": 983875584,
+        "anon": 954650624,
+        "processes": 10,
+        "threads": 213,
+        "fds": 348,
+        "pids": 213
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.18701171875,
+        1.01123046875,
+        0.57177734375
+      ],
+      "hostLoadAfter": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "redisCpuSeconds": 0.090772,
+      "redisPeakMemory": 11321344,
+      "redisPeakWorking": 11317248
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 477,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.028179,
+      "oomKills": 0,
+      "peak": {
+        "memory": 573652992,
+        "working": 527065088,
+        "anon": 502026240,
+        "processes": 9,
+        "threads": 174,
+        "fds": 306,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "hostLoadAfter": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "redisCpuSeconds": 0.003024,
+      "redisPeakMemory": 10629120,
+      "redisPeakWorking": 10625024
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 299,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.018856,
+      "oomKills": 0,
+      "peak": {
+        "memory": 575135744,
+        "working": 528515072,
+        "anon": 503533568,
+        "processes": 9,
+        "threads": 174,
+        "fds": 306,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "hostLoadAfter": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "redisCpuSeconds": 0.00208,
+      "redisPeakMemory": 10620928,
+      "redisPeakWorking": 10616832
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 7078,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.475472,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1012727808,
+        "working": 964632576,
+        "anon": 935067648,
+        "processes": 10,
+        "threads": 207,
+        "fds": 362,
+        "pids": 207
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.2255859375,
+        1.02685546875,
+        0.58154296875
+      ],
+      "hostLoadAfter": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "redisCpuSeconds": 0.062732,
+      "redisPeakMemory": 13561856,
+      "redisPeakWorking": 13557760
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 1190,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.128957,
+      "oomKills": 0,
+      "peak": {
+        "memory": 646856704,
+        "working": 599126016,
+        "anon": 574033920,
+        "processes": 9,
+        "threads": 174,
+        "fds": 318,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "hostLoadAfter": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "redisCpuSeconds": 0.007193,
+      "redisPeakMemory": 10366976,
+      "redisPeakWorking": 10362880
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 817,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.072574,
+      "oomKills": 0,
+      "peak": {
+        "memory": 633384960,
+        "working": 585580544,
+        "anon": 560418816,
+        "processes": 9,
+        "threads": 174,
+        "fds": 318,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "hostLoadAfter": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "redisCpuSeconds": 0.00394,
+      "redisPeakMemory": 10362880,
+      "redisPeakWorking": 10358784
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 8567,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 9.302669,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1015611392,
+        "working": 965926912,
+        "anon": 935497728,
+        "processes": 10,
+        "threads": 213,
+        "fds": 377,
+        "pids": 213
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.40576171875,
+        1.07470703125,
+        0.60205078125
+      ],
+      "hostLoadAfter": [
+        1.3427734375,
+        1.07177734375,
+        0.60693359375
+      ],
+      "redisCpuSeconds": 0.027184,
+      "redisPeakMemory": 10350592,
+      "redisPeakWorking": 10346496
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 2574,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.116512,
+      "oomKills": 0,
+      "peak": {
+        "memory": 733233152,
+        "working": 683188224,
+        "anon": 655138816,
+        "processes": 10,
+        "threads": 205,
+        "fds": 393,
+        "pids": 205
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.3427734375,
+        1.07177734375,
+        0.60693359375
+      ],
+      "hostLoadAfter": [
+        1.31494140625,
+        1.0703125,
+        0.609375
+      ],
+      "redisCpuSeconds": 0.008796,
+      "redisPeakMemory": 10309632,
+      "redisPeakWorking": 10305536
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 2533,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.108656,
+      "oomKills": 0,
+      "peak": {
+        "memory": 752959488,
+        "working": 702627840,
+        "anon": 674574336,
+        "processes": 10,
+        "threads": 206,
+        "fds": 392,
+        "pids": 206
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.31494140625,
+        1.0703125,
+        0.609375
+      ],
+      "hostLoadAfter": [
+        1.31494140625,
+        1.0703125,
+        0.609375
+      ],
+      "redisCpuSeconds": 0.008762,
+      "redisPeakMemory": 10309632,
+      "redisPeakWorking": 10305536
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 7934,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.903988,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1005658112,
+        "working": 954802176,
+        "anon": 921837568,
+        "processes": 10,
+        "threads": 212,
+        "fds": 385,
+        "pids": 212
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.31494140625,
+        1.0703125,
+        0.609375
+      ],
+      "hostLoadAfter": [
+        1.26611328125,
+        1.0673828125,
+        0.6142578125
+      ],
+      "redisCpuSeconds": 0.021518,
+      "redisPeakMemory": 10309632,
+      "redisPeakWorking": 10305536
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 1773,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 1.234972,
+      "oomKills": 0,
+      "peak": {
+        "memory": 709513216,
+        "working": 658440192,
+        "anon": 628068352,
+        "processes": 10,
+        "threads": 202,
+        "fds": 403,
+        "pids": 202
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.26611328125,
+        1.0673828125,
+        0.6142578125
+      ],
+      "hostLoadAfter": [
+        1.26611328125,
+        1.0673828125,
+        0.6142578125
+      ],
+      "redisCpuSeconds": 0.006378,
+      "redisPeakMemory": 10309632,
+      "redisPeakWorking": 10305536
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 1673,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 1.168056,
+      "oomKills": 0,
+      "peak": {
+        "memory": 711016448,
+        "working": 659894272,
+        "anon": 628932608,
+        "processes": 10,
+        "threads": 203,
+        "fds": 403,
+        "pids": 203
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.26611328125,
+        1.0673828125,
+        0.6142578125
+      ],
+      "hostLoadAfter": [
+        1.24462890625,
+        1.06591796875,
+        0.61669921875
+      ],
+      "redisCpuSeconds": 0.005395,
+      "redisPeakMemory": 10309632,
+      "redisPeakWorking": 10305536
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 14648,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 23.042952,
+      "oomKills": 0,
+      "peak": {
+        "memory": 838529024,
+        "working": 811851776,
+        "anon": 686440448,
+        "processes": 15,
+        "threads": 171,
+        "fds": 495,
+        "pids": 171
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        0.96826171875,
+        1.0126953125,
+        0.6064453125
+      ],
+      "hostLoadAfter": [
+        1.271484375,
+        1.07763671875,
+        0.63525390625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 13667,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 23.058875,
+      "oomKills": 0,
+      "peak": {
+        "memory": 871432192,
+        "working": 844705792,
+        "anon": 718987264,
+        "processes": 14,
+        "threads": 169,
+        "fds": 506,
+        "pids": 169
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.271484375,
+        1.07763671875,
+        0.63525390625
+      ],
+      "hostLoadAfter": [
+        1.13720703125,
+        1.05712890625,
+        0.63623046875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 13968,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 23.643464,
+      "oomKills": 0,
+      "peak": {
+        "memory": 884568064,
+        "working": 857767936,
+        "anon": 732016640,
+        "processes": 15,
+        "threads": 171,
+        "fds": 501,
+        "pids": 171
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.13720703125,
+        1.05712890625,
+        0.63623046875
+      ],
+      "hostLoadAfter": [
+        1.2734375,
+        1.087890625,
+        0.6533203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 14932,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 23.530623,
+      "oomKills": 0,
+      "peak": {
+        "memory": 952307712,
+        "working": 925466624,
+        "anon": 799666176,
+        "processes": 15,
+        "threads": 174,
+        "fds": 491,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.2734375,
+        1.087890625,
+        0.6533203125
+      ],
+      "hostLoadAfter": [
+        1.1943359375,
+        1.08251953125,
+        0.658203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 14025,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.96471,
+      "oomKills": 0,
+      "peak": {
+        "memory": 953085952,
+        "working": 926216192,
+        "anon": 798879744,
+        "processes": 15,
+        "threads": 172,
+        "fds": 500,
+        "pids": 172
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.1943359375,
+        1.08251953125,
+        0.658203125
+      ],
+      "hostLoadAfter": [
+        0.9970703125,
+        1.044921875,
+        0.65234375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 13636,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.717299,
+      "oomKills": 0,
+      "peak": {
+        "memory": 876761088,
+        "working": 849793024,
+        "anon": 740024320,
+        "processes": 15,
+        "threads": 175,
+        "fds": 500,
+        "pids": 175
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        0.9970703125,
+        1.044921875,
+        0.65234375
+      ],
+      "hostLoadAfter": [
+        2.119140625,
+        1.27587890625,
+        0.7314453125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 13195,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 21.459335,
+      "oomKills": 0,
+      "peak": {
+        "memory": 860827648,
+        "working": 833839104,
+        "anon": 702275584,
+        "processes": 15,
+        "threads": 160,
+        "fds": 499,
+        "pids": 160
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.119140625,
+        1.27587890625,
+        0.7314453125
+      ],
+      "hostLoadAfter": [
+        2.23388671875,
+        1.34423828125,
+        0.7626953125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 12950,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 20.343835,
+      "oomKills": 0,
+      "peak": {
+        "memory": 851456000,
+        "working": 824545280,
+        "anon": 692260864,
+        "processes": 15,
+        "threads": 162,
+        "fds": 492,
+        "pids": 162
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.23388671875,
+        1.34423828125,
+        0.7626953125
+      ],
+      "hostLoadAfter": [
+        1.947265625,
+        1.32666015625,
+        0.7666015625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 13047,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.253977,
+      "oomKills": 0,
+      "peak": {
+        "memory": 864948224,
+        "working": 838017024,
+        "anon": 723873792,
+        "processes": 15,
+        "threads": 161,
+        "fds": 492,
+        "pids": 161
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.947265625,
+        1.32666015625,
+        0.7666015625
+      ],
+      "hostLoadAfter": [
+        1.86865234375,
+        1.33154296875,
+        0.7744140625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 14179,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 21.087716,
+      "oomKills": 0,
+      "peak": {
+        "memory": 936247296,
+        "working": 909193216,
+        "anon": 787419136,
+        "processes": 15,
+        "threads": 177,
+        "fds": 506,
+        "pids": 177
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.86865234375,
+        1.33154296875,
+        0.7744140625
+      ],
+      "hostLoadAfter": [
+        2.2177734375,
+        1.443359375,
+        0.82080078125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1575,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.942107,
+      "oomKills": 0,
+      "peak": {
+        "memory": 762277888,
+        "working": 731926528,
+        "anon": 587526144,
+        "processes": 13,
+        "threads": 148,
+        "fds": 441,
+        "pids": 148
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.2177734375,
+        1.443359375,
+        0.82080078125
+      ],
+      "hostLoadAfter": [
+        2.1201171875,
+        1.435546875,
+        0.82177734375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 1256,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.529771,
+      "oomKills": 0,
+      "peak": {
+        "memory": 776876032,
+        "working": 746414080,
+        "anon": 600043520,
+        "processes": 13,
+        "threads": 148,
+        "fds": 446,
+        "pids": 148
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.1201171875,
+        1.435546875,
+        0.82177734375
+      ],
+      "hostLoadAfter": [
+        2.1201171875,
+        1.435546875,
+        0.82177734375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 13811,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 20.373603,
+      "oomKills": 0,
+      "peak": {
+        "memory": 889913344,
+        "working": 862855168,
+        "anon": 751403008,
+        "processes": 15,
+        "threads": 169,
+        "fds": 524,
+        "pids": 169
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.1201171875,
+        1.435546875,
+        0.82177734375
+      ],
+      "hostLoadAfter": [
+        2.0751953125,
+        1.46240234375,
+        0.8408203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 644,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.600509,
+      "oomKills": 0,
+      "peak": {
+        "memory": 643829760,
+        "working": 615641088,
+        "anon": 482627584,
+        "processes": 13,
+        "threads": 136,
+        "fds": 412,
+        "pids": 136
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.0751953125,
+        1.46240234375,
+        0.8408203125
+      ],
+      "hostLoadAfter": [
+        2.0751953125,
+        1.46240234375,
+        0.8408203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 665,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.572037,
+      "oomKills": 0,
+      "peak": {
+        "memory": 648454144,
+        "working": 620265472,
+        "anon": 487522304,
+        "processes": 13,
+        "threads": 136,
+        "fds": 412,
+        "pids": 136
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.0751953125,
+        1.46240234375,
+        0.8408203125
+      ],
+      "hostLoadAfter": [
+        2.0751953125,
+        1.46240234375,
+        0.8408203125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 62681,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 73.447368,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2550575104,
+        "working": 2501058560,
+        "anon": 2464546816,
+        "processes": 10,
+        "threads": 225,
+        "fds": 356,
+        "pids": 228
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.76318359375,
+        1.431640625,
+        0.84423828125
+      ],
+      "hostLoadAfter": [
+        1.86279296875,
+        1.53271484375,
+        0.91748046875
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 42127,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 56.183024,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2467684352,
+        "working": 2417733632,
+        "anon": 2386448384,
+        "processes": 10,
+        "threads": 229,
+        "fds": 355,
+        "pids": 236
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.86279296875,
+        1.53271484375,
+        0.91748046875
+      ],
+      "hostLoadAfter": [
+        1.4130859375,
+        1.4814453125,
+        0.93017578125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 62766,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 75.675588,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2753474560,
+        "working": 2703900672,
+        "anon": 2647937024,
+        "processes": 11,
+        "threads": 231,
+        "fds": 422,
+        "pids": 241
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.4130859375,
+        1.4814453125,
+        0.93017578125
+      ],
+      "hostLoadAfter": [
+        1.40283203125,
+        1.486328125,
+        0.97265625
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 23971,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 48.4303,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2948694016,
+        "working": 2898939904,
+        "anon": 2805145600,
+        "processes": 10,
+        "threads": 219,
+        "fds": 353,
+        "pids": 233
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.40283203125,
+        1.486328125,
+        0.97265625
+      ],
+      "hostLoadAfter": [
+        1.51513671875,
+        1.50341796875,
+        0.990234375
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 62645,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 73.507537,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2378244096,
+        "working": 2328002560,
+        "anon": 2260443136,
+        "processes": 11,
+        "threads": 226,
+        "fds": 358,
+        "pids": 243
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.51513671875,
+        1.50341796875,
+        0.990234375
+      ],
+      "hostLoadAfter": [
+        1.3525390625,
+        1.49853515625,
+        1.02392578125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 62728,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 79.425641,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1491972096,
+        "working": 1436770304,
+        "anon": 1292300288,
+        "processes": 10,
+        "threads": 229,
+        "fds": 421,
+        "pids": 249
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.3525390625,
+        1.49853515625,
+        1.02392578125
+      ],
+      "hostLoadAfter": [
+        1.11767578125,
+        1.39892578125,
+        1.01904296875
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 23705,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 44.586194,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2750390272,
+        "working": 2700419072,
+        "anon": 2666487808,
+        "processes": 10,
+        "threads": 222,
+        "fds": 364,
+        "pids": 245
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.11767578125,
+        1.39892578125,
+        1.01904296875
+      ],
+      "hostLoadAfter": [
+        1.4873046875,
+        1.4697265625,
+        1.05078125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 17785,
+      "apiStatus": 200,
+      "verified": false,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 35.108465,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1284227072,
+        "working": 1200910336,
+        "anon": 1167859712,
+        "processes": 11,
+        "threads": 222,
+        "fds": 429,
+        "pids": 248
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.4873046875,
+        1.4697265625,
+        1.05078125
+      ],
+      "hostLoadAfter": [
+        1.84814453125,
+        1.5537109375,
+        1.087890625
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 27144,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 45.691156,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2646519808,
+        "working": 2596610048,
+        "anon": 2511958016,
+        "processes": 11,
+        "threads": 228,
+        "fds": 424,
+        "pids": 257
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.84814453125,
+        1.5537109375,
+        1.087890625
+      ],
+      "hostLoadAfter": [
+        2.17626953125,
+        1.662109375,
+        1.13916015625
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 25810,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 35.806293,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1047236608,
+        "working": 1022771200,
+        "anon": 994959360,
+        "processes": 10,
+        "threads": 227,
+        "fds": 360,
+        "pids": 230
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.8408203125,
+        1.61328125,
+        1.13134765625
+      ],
+      "hostLoadAfter": [
+        2.0,
+        1.6875,
+        1.17041015625
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 51668,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 66.904654,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2420133888,
+        "working": 2368856064,
+        "anon": 2300702720,
+        "processes": 11,
+        "threads": 227,
+        "fds": 364,
+        "pids": 233
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.0,
+        1.6875,
+        1.17041015625
+      ],
+      "hostLoadAfter": [
+        1.27490234375,
+        1.53857421875,
+        1.14990234375
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 62794,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 74.293752,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2863005696,
+        "working": 2812420096,
+        "anon": 2700947456,
+        "processes": 11,
+        "threads": 230,
+        "fds": 357,
+        "pids": 239
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.27490234375,
+        1.53857421875,
+        1.14990234375
+      ],
+      "hostLoadAfter": [
+        1.166015625,
+        1.45458984375,
+        1.14453125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 22152,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 31.213728,
+      "oomKills": 0,
+      "peak": {
+        "memory": 892710912,
+        "working": 868577280,
+        "anon": 827858944,
+        "processes": 10,
+        "threads": 225,
+        "fds": 357,
+        "pids": 237
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.166015625,
+        1.45458984375,
+        1.14453125
+      ],
+      "hostLoadAfter": [
+        1.1533203125,
+        1.4326171875,
+        1.14599609375
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 33543,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 57.492886,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2742226944,
+        "working": 2692161536,
+        "anon": 2660208640,
+        "processes": 11,
+        "threads": 234,
+        "fds": 356,
+        "pids": 249
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.1533203125,
+        1.4326171875,
+        1.14599609375
+      ],
+      "hostLoadAfter": [
+        1.6982421875,
+        1.5361328125,
+        1.19091796875
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 62631,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 74.789746,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2323542016,
+        "working": 2273222656,
+        "anon": 2240430080,
+        "processes": 11,
+        "threads": 225,
+        "fds": 356,
+        "pids": 243
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.6982421875,
+        1.5361328125,
+        1.19091796875
+      ],
+      "hostLoadAfter": [
+        1.81689453125,
+        1.59765625,
+        1.23388671875
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 62662,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 83.604684,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2478682112,
+        "working": 2428772352,
+        "anon": 2360213504,
+        "processes": 10,
+        "threads": 223,
+        "fds": 429,
+        "pids": 244
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.81689453125,
+        1.59765625,
+        1.23388671875
+      ],
+      "hostLoadAfter": [
+        1.373046875,
+        1.5322265625,
+        1.23779296875
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 62541,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 71.200557,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2893320192,
+        "working": 2842124288,
+        "anon": 2769096704,
+        "processes": 10,
+        "threads": 225,
+        "fds": 357,
+        "pids": 250
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.373046875,
+        1.5322265625,
+        1.23779296875
+      ],
+      "hostLoadAfter": [
+        1.37548828125,
+        1.52099609375,
+        1.25537109375
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 62632,
+      "apiStatus": 408,
+      "verified": false,
+      "destinationVerified": false,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 72.628662,
+      "oomKills": 0,
+      "peak": {
+        "memory": 2601738240,
+        "working": 2551205888,
+        "anon": 2517602304,
+        "processes": 10,
+        "threads": 225,
+        "fds": 359,
+        "pids": 253
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.37548828125,
+        1.52099609375,
+        1.25537109375
+      ],
+      "hostLoadAfter": [
+        1.4326171875,
+        1.53369140625,
+        1.27783203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 14653,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.592293,
+      "oomKills": 0,
+      "peak": {
+        "memory": 815632384,
+        "working": 789020672,
+        "anon": 677146624,
+        "processes": 15,
+        "threads": 172,
+        "fds": 500,
+        "pids": 172
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.11474609375,
+        1.45751953125,
+        1.2568359375
+      ],
+      "hostLoadAfter": [
+        1.501953125,
+        1.53173828125,
+        1.28466796875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 13811,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.713138,
+      "oomKills": 0,
+      "peak": {
+        "memory": 832323584,
+        "working": 805699584,
+        "anon": 702652416,
+        "processes": 15,
+        "threads": 171,
+        "fds": 490,
+        "pids": 171
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.501953125,
+        1.53173828125,
+        1.28466796875
+      ],
+      "hostLoadAfter": [
+        1.44580078125,
+        1.52099609375,
+        1.28466796875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 13684,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 21.299427,
+      "oomKills": 0,
+      "peak": {
+        "memory": 833474560,
+        "working": 806813696,
+        "anon": 699203584,
+        "processes": 15,
+        "threads": 169,
+        "fds": 495,
+        "pids": 169
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.44580078125,
+        1.52099609375,
+        1.28466796875
+      ],
+      "hostLoadAfter": [
+        1.1982421875,
+        1.46240234375,
+        1.26806640625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 13937,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 21.979772,
+      "oomKills": 0,
+      "peak": {
+        "memory": 943947776,
+        "working": 917270528,
+        "anon": 792244224,
+        "processes": 15,
+        "threads": 168,
+        "fds": 493,
+        "pids": 168
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.1982421875,
+        1.46240234375,
+        1.26806640625
+      ],
+      "hostLoadAfter": [
+        1.248046875,
+        1.4638671875,
+        1.27099609375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 14755,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 23.326506,
+      "oomKills": 0,
+      "peak": {
+        "memory": 891023360,
+        "working": 864239616,
+        "anon": 754507776,
+        "processes": 15,
+        "threads": 173,
+        "fds": 497,
+        "pids": 173
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.248046875,
+        1.4638671875,
+        1.27099609375
+      ],
+      "hostLoadAfter": [
+        2.38037109375,
+        1.7158203125,
+        1.357421875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 14308,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 22.785062,
+      "oomKills": 0,
+      "peak": {
+        "memory": 920576000,
+        "working": 893751296,
+        "anon": 766214144,
+        "processes": 15,
+        "threads": 173,
+        "fds": 497,
+        "pids": 173
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.38037109375,
+        1.7158203125,
+        1.357421875
+      ],
+      "hostLoadAfter": [
+        2.400390625,
+        1.76025390625,
+        1.3779296875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 13078,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 20.59689,
+      "oomKills": 0,
+      "peak": {
+        "memory": 837349376,
+        "working": 810553344,
+        "anon": 681652224,
+        "processes": 15,
+        "threads": 165,
+        "fds": 502,
+        "pids": 165
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.400390625,
+        1.76025390625,
+        1.3779296875
+      ],
+      "hostLoadAfter": [
+        2.484375,
+        1.81884765625,
+        1.4033203125
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 12875,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 20.189149,
+      "oomKills": 0,
+      "peak": {
+        "memory": 889782272,
+        "working": 863072256,
+        "anon": 732913664,
+        "processes": 15,
+        "threads": 160,
+        "fds": 494,
+        "pids": 160
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.484375,
+        1.81884765625,
+        1.4033203125
+      ],
+      "hostLoadAfter": [
+        2.36376953125,
+        1.82763671875,
+        1.4130859375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 12698,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 19.974466,
+      "oomKills": 0,
+      "peak": {
+        "memory": 855531520,
+        "working": 828854272,
+        "anon": 703188992,
+        "processes": 15,
+        "threads": 161,
+        "fds": 493,
+        "pids": 161
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.36376953125,
+        1.82763671875,
+        1.4130859375
+      ],
+      "hostLoadAfter": [
+        2.1474609375,
+        1.7998046875,
+        1.40869140625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 13894,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 20.711427,
+      "oomKills": 0,
+      "peak": {
+        "memory": 932159488,
+        "working": 905351168,
+        "anon": 777224192,
+        "processes": 15,
+        "threads": 171,
+        "fds": 501,
+        "pids": 171
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.1474609375,
+        1.7998046875,
+        1.40869140625
+      ],
+      "hostLoadAfter": [
+        1.80615234375,
+        1.7431640625,
+        1.396484375
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1711,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.964456,
+      "oomKills": 0,
+      "peak": {
+        "memory": 753942528,
+        "working": 724357120,
+        "anon": 580362240,
+        "processes": 13,
+        "threads": 142,
+        "fds": 439,
+        "pids": 142
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.80615234375,
+        1.7431640625,
+        1.396484375
+      ],
+      "hostLoadAfter": [
+        1.6611328125,
+        1.7138671875,
+        1.388671875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 1621,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.487999,
+      "oomKills": 0,
+      "peak": {
+        "memory": 759169024,
+        "working": 729067520,
+        "anon": 592248832,
+        "processes": 13,
+        "threads": 142,
+        "fds": 445,
+        "pids": 142
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.6611328125,
+        1.7138671875,
+        1.388671875
+      ],
+      "hostLoadAfter": [
+        1.6611328125,
+        1.7138671875,
+        1.388671875
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 13577,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 19.961585,
+      "oomKills": 0,
+      "peak": {
+        "memory": 921100288,
+        "working": 894377984,
+        "anon": 765698048,
+        "processes": 15,
+        "threads": 169,
+        "fds": 498,
+        "pids": 169
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.6611328125,
+        1.7138671875,
+        1.388671875
+      ],
+      "hostLoadAfter": [
+        1.66943359375,
+        1.7119140625,
+        1.39306640625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 608,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.632421,
+      "oomKills": 0,
+      "peak": {
+        "memory": 684208128,
+        "working": 656814080,
+        "anon": 505155584,
+        "processes": 13,
+        "threads": 138,
+        "fds": 409,
+        "pids": 138
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.66943359375,
+        1.7119140625,
+        1.39306640625
+      ],
+      "hostLoadAfter": [
+        1.66943359375,
+        1.7119140625,
+        1.39306640625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 540,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.508559,
+      "oomKills": 0,
+      "peak": {
+        "memory": 699826176,
+        "working": 671989760,
+        "anon": 509583360,
+        "processes": 13,
+        "threads": 138,
+        "fds": 409,
+        "pids": 138
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.66943359375,
+        1.7119140625,
+        1.39306640625
+      ],
+      "hostLoadAfter": [
+        1.66943359375,
+        1.7119140625,
+        1.39306640625
+      ]
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 13919,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 14.78084,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1019723776,
+        "working": 977870848,
+        "anon": 948817920,
+        "processes": 10,
+        "threads": 211,
+        "fds": 340,
+        "pids": 211
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.9599609375,
+        1.79150390625,
+        1.42724609375
+      ],
+      "hostLoadAfter": [
+        2.1416015625,
+        1.8486328125,
+        1.45166015625
+      ],
+      "redisCpuSeconds": 0.072738,
+      "redisPeakMemory": 13717504,
+      "redisPeakWorking": 13713408
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1294,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.117331,
+      "oomKills": 0,
+      "peak": {
+        "memory": 576114688,
+        "working": 532946944,
+        "anon": 508567552,
+        "processes": 9,
+        "threads": 178,
+        "fds": 294,
+        "pids": 178
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.1416015625,
+        1.8486328125,
+        1.45166015625
+      ],
+      "hostLoadAfter": [
+        2.1416015625,
+        1.8486328125,
+        1.45166015625
+      ],
+      "redisCpuSeconds": 0.005432,
+      "redisPeakMemory": 11038720,
+      "redisPeakWorking": 11034624
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 1085,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.091123,
+      "oomKills": 0,
+      "peak": {
+        "memory": 576933888,
+        "working": 533544960,
+        "anon": 508612608,
+        "processes": 9,
+        "threads": 176,
+        "fds": 292,
+        "pids": 176
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        2.1416015625,
+        1.8486328125,
+        1.45166015625
+      ],
+      "hostLoadAfter": [
+        1.9697265625,
+        1.81787109375,
+        1.44384765625
+      ],
+      "redisCpuSeconds": 0.007649,
+      "redisPeakMemory": 11034624,
+      "redisPeakWorking": 11030528
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 8766,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 10.308165,
+      "oomKills": 0,
+      "peak": {
+        "memory": 992612352,
+        "working": 945721344,
+        "anon": 913526784,
+        "processes": 10,
+        "threads": 216,
+        "fds": 347,
+        "pids": 216
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.9697265625,
+        1.81787109375,
+        1.44384765625
+      ],
+      "hostLoadAfter": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "redisCpuSeconds": 0.037765,
+      "redisPeakMemory": 14123008,
+      "redisPeakWorking": 14118912
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 571,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.025254,
+      "oomKills": 0,
+      "peak": {
+        "memory": 590417920,
+        "working": 543817728,
+        "anon": 519094272,
+        "processes": 9,
+        "threads": 168,
+        "fds": 306,
+        "pids": 168
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "hostLoadAfter": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "redisCpuSeconds": 0.004325,
+      "redisPeakMemory": 10645504,
+      "redisPeakWorking": 10641408
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 404,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.023103,
+      "oomKills": 0,
+      "peak": {
+        "memory": 592363520,
+        "working": 545730560,
+        "anon": 520974336,
+        "processes": 9,
+        "threads": 168,
+        "fds": 305,
+        "pids": 168
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "hostLoadAfter": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "redisCpuSeconds": 0.003026,
+      "redisPeakMemory": 10641408,
+      "redisPeakWorking": 10637312
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 7279,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 9.81234,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1071304704,
+        "working": 1023205376,
+        "anon": 993771520,
+        "processes": 10,
+        "threads": 201,
+        "fds": 355,
+        "pids": 201
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.81396484375,
+        1.791015625,
+        1.439453125
+      ],
+      "hostLoadAfter": [
+        1.8291015625,
+        1.794921875,
+        1.44287109375
+      ],
+      "redisCpuSeconds": 0.091551,
+      "redisPeakMemory": 11161600,
+      "redisPeakWorking": 11157504
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 878,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.104524,
+      "oomKills": 0,
+      "peak": {
+        "memory": 702017536,
+        "working": 654225408,
+        "anon": 629223424,
+        "processes": 9,
+        "threads": 167,
+        "fds": 315,
+        "pids": 167
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.92333984375,
+        1.81494140625,
+        1.45166015625
+      ],
+      "hostLoadAfter": [
+        1.92333984375,
+        1.81494140625,
+        1.45166015625
+      ],
+      "redisCpuSeconds": 0.005561,
+      "redisPeakMemory": 10776576,
+      "redisPeakWorking": 10772480
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 622,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.326308,
+      "oomKills": 0,
+      "peak": {
+        "memory": 706334720,
+        "working": 658505728,
+        "anon": 633520128,
+        "processes": 9,
+        "threads": 174,
+        "fds": 315,
+        "pids": 174
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.92333984375,
+        1.81494140625,
+        1.45166015625
+      ],
+      "hostLoadAfter": [
+        1.92333984375,
+        1.81494140625,
+        1.45166015625
+      ],
+      "redisCpuSeconds": 0.003974,
+      "redisPeakMemory": 10772480,
+      "redisPeakWorking": 10768384
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 8539,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 11.254684,
+      "oomKills": 0,
+      "peak": {
+        "memory": 1010696192,
+        "working": 960819200,
+        "anon": 930410496,
+        "processes": 10,
+        "threads": 215,
+        "fds": 372,
+        "pids": 215
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.92333984375,
+        1.81494140625,
+        1.45166015625
+      ],
+      "hostLoadAfter": [
+        1.70068359375,
+        1.77099609375,
+        1.44140625
+      ],
+      "redisCpuSeconds": 0.028865,
+      "redisPeakMemory": 10764288,
+      "redisPeakWorking": 10760192
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 2706,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.532677,
+      "oomKills": 0,
+      "peak": {
+        "memory": 725323776,
+        "working": 675127296,
+        "anon": 647147520,
+        "processes": 10,
+        "threads": 205,
+        "fds": 397,
+        "pids": 205
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.70068359375,
+        1.77099609375,
+        1.44140625
+      ],
+      "hostLoadAfter": [
+        1.70068359375,
+        1.77099609375,
+        1.44140625
+      ],
+      "redisCpuSeconds": 0.011591,
+      "redisPeakMemory": 10752000,
+      "redisPeakWorking": 10747904
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 2644,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 2.465855,
+      "oomKills": 0,
+      "peak": {
+        "memory": 738443264,
+        "working": 687927296,
+        "anon": 659902464,
+        "processes": 10,
+        "threads": 205,
+        "fds": 392,
+        "pids": 205
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.70068359375,
+        1.77099609375,
+        1.44140625
+      ],
+      "hostLoadAfter": [
+        1.564453125,
+        1.7412109375,
+        1.43359375
+      ],
+      "redisCpuSeconds": 0.01119,
+      "redisPeakMemory": 10752000,
+      "redisPeakWorking": 10747904
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 9331,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 10.123849,
+      "oomKills": 0,
+      "peak": {
+        "memory": 994672640,
+        "working": 943599616,
+        "anon": 911044608,
+        "processes": 10,
+        "threads": 206,
+        "fds": 388,
+        "pids": 206
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.564453125,
+        1.7412109375,
+        1.43359375
+      ],
+      "hostLoadAfter": [
+        1.625,
+        1.74951171875,
+        1.43994140625
+      ],
+      "redisCpuSeconds": 0.032552,
+      "redisPeakMemory": 10752000,
+      "redisPeakWorking": 10747904
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 1696,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 1.347189,
+      "oomKills": 0,
+      "peak": {
+        "memory": 724627456,
+        "working": 673370112,
+        "anon": 643010560,
+        "processes": 10,
+        "threads": 195,
+        "fds": 398,
+        "pids": 195
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.625,
+        1.74951171875,
+        1.43994140625
+      ],
+      "hostLoadAfter": [
+        1.625,
+        1.74951171875,
+        1.43994140625
+      ],
+      "redisCpuSeconds": 0.007259,
+      "redisPeakMemory": 10752000,
+      "redisPeakWorking": 10747904
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 1802,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 1.450599,
+      "oomKills": 0,
+      "peak": {
+        "memory": 738471936,
+        "working": 687165440,
+        "anon": 655564800,
+        "processes": 10,
+        "threads": 196,
+        "fds": 391,
+        "pids": 196
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.625,
+        1.74951171875,
+        1.43994140625
+      ],
+      "hostLoadAfter": [
+        1.6552734375,
+        1.75390625,
+        1.443359375
+      ],
+      "redisCpuSeconds": 0.006273,
+      "redisPeakMemory": 10739712,
+      "redisPeakWorking": 10735616
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 7718,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 10.51182,
+      "oomKills": 0,
+      "peak": {
+        "memory": 865374208,
+        "working": 819712000,
+        "anon": 770416640,
+        "processes": 10,
+        "threads": 225,
+        "fds": 371,
+        "pids": 225
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.35595703125,
+        1.68310546875,
+        1.42529296875
+      ],
+      "hostLoadAfter": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 39,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002274,
+      "oomKills": 0,
+      "peak": {
+        "memory": 711954432,
+        "working": 663670784,
+        "anon": 615653376,
+        "processes": 10,
+        "threads": 221,
+        "fds": 371,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ],
+      "hostLoadAfter": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 41,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002245,
+      "oomKills": 0,
+      "peak": {
+        "memory": 711950336,
+        "working": 663666688,
+        "anon": 615653376,
+        "processes": 10,
+        "threads": 221,
+        "fds": 371,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ],
+      "hostLoadAfter": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 6194,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 7.741523,
+      "oomKills": 0,
+      "peak": {
+        "memory": 743772160,
+        "working": 695341056,
+        "anon": 647229440,
+        "processes": 10,
+        "threads": 231,
+        "fds": 374,
+        "pids": 231
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.45556640625,
+        1.69384765625,
+        1.43212890625
+      ],
+      "hostLoadAfter": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 38,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.002469,
+      "oomKills": 0,
+      "peak": {
+        "memory": 733736960,
+        "working": 685064192,
+        "anon": 636370944,
+        "processes": 10,
+        "threads": 223,
+        "fds": 370,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ],
+      "hostLoadAfter": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 38,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.001909,
+      "oomKills": 0,
+      "peak": {
+        "memory": 734257152,
+        "working": 685584384,
+        "anon": 636370944,
+        "processes": 10,
+        "threads": 223,
+        "fds": 367,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ],
+      "hostLoadAfter": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 1,
+      "clientMs": 5706,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 7.424691,
+      "oomKills": 0,
+      "peak": {
+        "memory": 769507328,
+        "working": 720019456,
+        "anon": 671371264,
+        "processes": 10,
+        "threads": 223,
+        "fds": 373,
+        "pids": 223
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.4189453125,
+        1.68212890625,
+        1.4296875
+      ],
+      "hostLoadAfter": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 2,
+      "clientMs": 55,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.007053,
+      "oomKills": 0,
+      "peak": {
+        "memory": 769507328,
+        "working": 720019456,
+        "anon": 671371264,
+        "processes": 10,
+        "threads": 219,
+        "fds": 376,
+        "pids": 219
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ],
+      "hostLoadAfter": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "default",
+      "site": "eztv",
+      "attempt": 3,
+      "clientMs": 56,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.008514,
+      "oomKills": 0,
+      "peak": {
+        "memory": 771387392,
+        "working": 721883136,
+        "anon": 673255424,
+        "processes": 10,
+        "threads": 219,
+        "fds": 373,
+        "pids": 219
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ],
+      "hostLoadAfter": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 1,
+      "clientMs": 6940,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 9.06575,
+      "oomKills": 0,
+      "peak": {
+        "memory": 771387392,
+        "working": 721883136,
+        "anon": 673255424,
+        "processes": 10,
+        "threads": 229,
+        "fds": 392,
+        "pids": 229
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.27392578125,
+        1.642578125,
+        1.41943359375
+      ],
+      "hostLoadAfter": [
+        1.171875,
+        1.615234375,
+        1.41162109375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 2,
+      "clientMs": 1500,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.053615,
+      "oomKills": 0,
+      "peak": {
+        "memory": 675389440,
+        "working": 625106944,
+        "anon": 576479232,
+        "processes": 10,
+        "threads": 221,
+        "fds": 394,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.171875,
+        1.615234375,
+        1.41162109375
+      ],
+      "hostLoadAfter": [
+        1.07763671875,
+        1.58837890625,
+        1.40380859375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "cloudflare-demo",
+      "attempt": 3,
+      "clientMs": 1211,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.013312,
+      "oomKills": 0,
+      "peak": {
+        "memory": 672813056,
+        "working": 622530560,
+        "anon": 573292544,
+        "processes": 10,
+        "threads": 221,
+        "fds": 394,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.07763671875,
+        1.58837890625,
+        1.40380859375
+      ],
+      "hostLoadAfter": [
+        1.07763671875,
+        1.58837890625,
+        1.40380859375
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 1,
+      "clientMs": 5927,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 8.141849,
+      "oomKills": 0,
+      "peak": {
+        "memory": 762798080,
+        "working": 712302592,
+        "anon": 663019520,
+        "processes": 10,
+        "threads": 230,
+        "fds": 393,
+        "pids": 230
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.07763671875,
+        1.58837890625,
+        1.40380859375
+      ],
+      "hostLoadAfter": [
+        1.0712890625,
+        1.578125,
+        1.4013671875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 2,
+      "clientMs": 900,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.021046,
+      "oomKills": 0,
+      "peak": {
+        "memory": 760213504,
+        "working": 709582848,
+        "anon": 660238336,
+        "processes": 10,
+        "threads": 221,
+        "fds": 384,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.0712890625,
+        1.578125,
+        1.4013671875
+      ],
+      "hostLoadAfter": [
+        1.0712890625,
+        1.578125,
+        1.4013671875
+      ]
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "mode": "session",
+      "site": "1337x",
+      "attempt": 3,
+      "clientMs": 313,
+      "apiStatus": 200,
+      "verified": true,
+      "destinationVerified": true,
+      "widgets": {
+        "turnstileFields": 0,
+        "turnstileTokens": 0
+      },
+      "cpuSeconds": 0.004453,
+      "oomKills": 0,
+      "peak": {
+        "memory": 760213504,
+        "working": 709582848,
+        "anon": 660238336,
+        "processes": 10,
+        "threads": 221,
+        "fds": 383,
+        "pids": 221
+      },
+      "transportError": null,
+      "hostLoadBefore": [
+        1.0712890625,
+        1.578125,
+        1.4013671875
+      ],
+      "hostLoadAfter": [
+        1.0712890625,
+        1.578125,
+        1.4013671875
+      ]
+    }
+  ],
+  "idle": [
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.532,
+      "samples": 43,
+      "cpuSeconds": 0.000775,
+      "cpuPercent": 0.007,
+      "oomKills": 0,
+      "peak": {
+        "memory": 418213888,
+        "working": 399257600,
+        "anon": 356773888,
+        "processes": 9,
+        "threads": 185,
+        "fds": 309,
+        "pids": 185
+      },
+      "median": {
+        "memory": 418189312,
+        "working": 399233024,
+        "processes": 9,
+        "threads": 185,
+        "fds": 309,
+        "pids": 185
+      },
+      "hostLoadBefore": [
+        2.1103515625,
+        1.00634765625,
+        0.52587890625
+      ],
+      "hostLoadAfter": [
+        1.78515625,
+        0.97265625,
+        0.52001953125
+      ]
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.533,
+      "samples": 43,
+      "cpuSeconds": 0.182612,
+      "cpuPercent": 1.734,
+      "oomKills": 0,
+      "peak": {
+        "memory": 413982720,
+        "working": 405843968,
+        "anon": 385794048,
+        "processes": 7,
+        "threads": 149,
+        "fds": 206,
+        "pids": 149
+      },
+      "median": {
+        "memory": 409190400,
+        "working": 401051648,
+        "processes": 7,
+        "threads": 146,
+        "fds": 206,
+        "pids": 146
+      },
+      "hostLoadBefore": [
+        1.5966796875,
+        1.06494140625,
+        0.57763671875
+      ],
+      "hostLoadAfter": [
+        1.35107421875,
+        1.029296875,
+        0.57080078125
+      ],
+      "redisCpuSeconds": 0.031597,
+      "redisCpuPercent": 0.307,
+      "redisPeakMemory": 10162176,
+      "redisPeakWorking": 10158080,
+      "redisMedianMemory": 10153984
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.534,
+      "samples": 43,
+      "cpuSeconds": 0.001189,
+      "cpuPercent": 0.011,
+      "oomKills": 0,
+      "peak": {
+        "memory": 66232320,
+        "working": 42221568,
+        "anon": 37306368,
+        "processes": 3,
+        "threads": 7,
+        "fds": 19,
+        "pids": 7
+      },
+      "median": {
+        "memory": 66232320,
+        "working": 42221568,
+        "processes": 3,
+        "threads": 7,
+        "fds": 19,
+        "pids": 7
+      },
+      "hostLoadBefore": [
+        1.14453125,
+        1.0478515625,
+        0.61328125
+      ],
+      "hostLoadAfter": [
+        0.96826171875,
+        1.0126953125,
+        0.6064453125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 1,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.527,
+      "samples": 43,
+      "cpuSeconds": 13.17178,
+      "cpuPercent": 125.124,
+      "oomKills": 0,
+      "peak": {
+        "memory": 862412800,
+        "working": 836677632,
+        "anon": 750399488,
+        "processes": 11,
+        "threads": 204,
+        "fds": 348,
+        "pids": 204
+      },
+      "median": {
+        "memory": 430186496,
+        "working": 423903232,
+        "processes": 10,
+        "threads": 164,
+        "fds": 281,
+        "pids": 164
+      },
+      "hostLoadBefore": [
+        1.90283203125,
+        1.44677734375,
+        0.84228515625
+      ],
+      "hostLoadAfter": [
+        1.76318359375,
+        1.431640625,
+        0.84423828125
+      ]
+    },
+    {
+      "product": "byparr",
+      "round": 2,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.526,
+      "samples": 43,
+      "cpuSeconds": 13.039997,
+      "cpuPercent": 123.884,
+      "oomKills": 0,
+      "peak": {
+        "memory": 714698752,
+        "working": 699695104,
+        "anon": 650973184,
+        "processes": 11,
+        "threads": 206,
+        "fds": 412,
+        "pids": 206
+      },
+      "median": {
+        "memory": 292671488,
+        "working": 286625792,
+        "processes": 6,
+        "threads": 84,
+        "fds": 142,
+        "pids": 84
+      },
+      "hostLoadBefore": [
+        2.001953125,
+        1.63427734375,
+        1.1328125
+      ],
+      "hostLoadAfter": [
+        1.8408203125,
+        1.61328125,
+        1.13134765625
+      ]
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.53,
+      "samples": 43,
+      "cpuSeconds": 0.001375,
+      "cpuPercent": 0.013,
+      "oomKills": 0,
+      "peak": {
+        "memory": 66248704,
+        "working": 42266624,
+        "anon": 37298176,
+        "processes": 3,
+        "threads": 7,
+        "fds": 19,
+        "pids": 7
+      },
+      "median": {
+        "memory": 66248704,
+        "working": 42266624,
+        "processes": 3,
+        "threads": 7,
+        "fds": 19,
+        "pids": 7
+      },
+      "hostLoadBefore": [
+        1.31787109375,
+        1.5078125,
+        1.2705078125
+      ],
+      "hostLoadAfter": [
+        1.11474609375,
+        1.45751953125,
+        1.2568359375
+      ]
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.281,
+      "samples": 42,
+      "cpuSeconds": 0.202565,
+      "cpuPercent": 1.97,
+      "oomKills": 0,
+      "peak": {
+        "memory": 415854592,
+        "working": 407797760,
+        "anon": 387702784,
+        "processes": 7,
+        "threads": 148,
+        "fds": 206,
+        "pids": 148
+      },
+      "median": {
+        "memory": 410931200,
+        "working": 402874368,
+        "processes": 7,
+        "threads": 145,
+        "fds": 206,
+        "pids": 145
+      },
+      "hostLoadBefore": [
+        2.31640625,
+        1.8525390625,
+        1.44287109375
+      ],
+      "hostLoadAfter": [
+        1.9599609375,
+        1.79150390625,
+        1.42724609375
+      ],
+      "redisCpuSeconds": 0.035642,
+      "redisCpuPercent": 0.347,
+      "redisPeakMemory": 10412032,
+      "redisPeakWorking": 10407936,
+      "redisMedianMemory": 10412032
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "seconds": 10.0,
+      "elapsedSeconds": 10.529,
+      "samples": 43,
+      "cpuSeconds": 0.000804,
+      "cpuPercent": 0.008,
+      "oomKills": 0,
+      "peak": {
+        "memory": 413466624,
+        "working": 394514432,
+        "anon": 351719424,
+        "processes": 9,
+        "threads": 185,
+        "fds": 307,
+        "pids": 185
+      },
+      "median": {
+        "memory": 413466624,
+        "working": 394514432,
+        "processes": 9,
+        "threads": 185,
+        "fds": 307,
+        "pids": 185
+      },
+      "hostLoadBefore": [
+        1.6025390625,
+        1.7412109375,
+        1.44091796875
+      ],
+      "hostLoadAfter": [
+        1.35595703125,
+        1.68310546875,
+        1.42529296875
+      ]
+    }
+  ],
+  "sessionSetupMs": [
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "site": "cloudflare-demo",
+      "ms": 1
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 1,
+      "site": "1337x",
+      "ms": 1
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "site": "cloudflare-demo",
+      "ms": 12
+    },
+    {
+      "product": "trawl",
+      "round": 1,
+      "site": "1337x",
+      "ms": 10
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "site": "cloudflare-demo",
+      "ms": 493
+    },
+    {
+      "product": "flaresolverr",
+      "round": 1,
+      "site": "1337x",
+      "ms": 552
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "site": "cloudflare-demo",
+      "ms": 503
+    },
+    {
+      "product": "flaresolverr",
+      "round": 2,
+      "site": "1337x",
+      "ms": 614
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "site": "cloudflare-demo",
+      "ms": 12
+    },
+    {
+      "product": "trawl",
+      "round": 2,
+      "site": "1337x",
+      "ms": 10
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "site": "cloudflare-demo",
+      "ms": 1
+    },
+    {
+      "product": "goandbypasscloudflare",
+      "round": 2,
+      "site": "1337x",
+      "ms": 1
+    }
+  ],
+  "completed": true,
+  "liveServicesUnchanged": true
+}

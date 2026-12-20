@@ -13,12 +13,14 @@ import (
 
 // CacheEntry is the on-disk shape of a cached Cloudflare clearance.
 type CacheEntry struct {
-	Key       string            `json:"key"`
-	Cookies   map[string]string `json:"cookies"`
-	UserAgent string            `json:"user_agent"`
-	Timestamp string            `json:"timestamp"`
-	ExpiresAt string            `json:"expires_at"`
-	ExitIP    *string           `json:"exit_ip"`
+	Key           string            `json:"key"`
+	Cookies       map[string]string `json:"cookies"`
+	UserAgent     string            `json:"user_agent"`
+	Timestamp     string            `json:"timestamp"`
+	ExpiresAt     string            `json:"expires_at"`
+	ExitIP        *string           `json:"exit_ip"`
+	CookieDetails []CookieInfo      `json:"cookie_details,omitempty"`
+	AllCookies    []CookieInfo      `json:"all_cookies,omitempty"`
 
 	created time.Time
 	expires time.Time
@@ -192,11 +194,22 @@ func (e *CacheEntry) clone() *CacheEntry {
 		ip := *e.ExitIP
 		cp.ExitIP = &ip
 	}
+	if e.CookieDetails != nil {
+		cp.CookieDetails = append([]CookieInfo(nil), e.CookieDetails...)
+	}
+	if e.AllCookies != nil {
+		cp.AllCookies = append([]CookieInfo(nil), e.AllCookies...)
+	}
 	return &cp
 }
 
 // Set stores cookies under key with the supplied TTL and optional exit IP.
 func (c *CookieCache) Set(key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string) {
+	c.SetDetailed(key, cookies, userAgent, ttl, exitIP, nil, nil)
+}
+
+// SetDetailed also stores browser cookie metadata for fast-path responses.
+func (c *CookieCache) SetDetailed(key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
 	if c == nil || !c.enabled {
 		return
 	}
@@ -210,6 +223,12 @@ func (c *CookieCache) Set(key string, cookies map[string]string, userAgent strin
 	}
 	e := &CacheEntry{Key: key, Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
 		Timestamp: pyISOTime(now), ExpiresAt: pyISOTime(now.Add(ttl)), created: now, expires: now.Add(ttl)}
+	if len(details) > 0 {
+		e.CookieDetails = append([]CookieInfo(nil), details...)
+	}
+	if len(all) > 0 {
+		e.AllCookies = append([]CookieInfo(nil), all...)
+	}
 	c.mu.Lock()
 	c.entries[key] = e
 	c.saveLocked()

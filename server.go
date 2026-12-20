@@ -215,7 +215,10 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 func (s *Server) buildApp() {
 	s.app = fiber.New(fiber.Config{
 		DisableStartupMessage: true,
-		BodyLimit:             64 * 1024 * 1024,
+		// Avoid fasthttp's once-per-second background date refresh goroutine;
+		// reverse proxies can supply a Date header when required.
+		DisableDefaultDate: true,
+		BodyLimit:          64 * 1024 * 1024,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			var fe *fiber.Error

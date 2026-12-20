@@ -35,6 +35,8 @@ type FlareRequestOptions struct {
 	WaitInSeconds     int
 	ReturnOnlyCookies bool
 	ReturnScreenshot  bool
+	Session           bool
+	SessionUserAgent  string
 }
 
 // FlareRequestResult is the backend result for a FlareSolverr command.
@@ -58,6 +60,7 @@ type flareSession struct {
 	ID        string
 	Proxy     string
 	Cookies   []CookieInfo
+	UserAgent string
 	CreatedAt time.Time
 }
 
@@ -140,11 +143,14 @@ func (s *flareStore) get(id string, ttl time.Duration) (*flareSession, bool) {
 	return cloneFlareSession(sess), true
 }
 
-func (s *flareStore) updateCookies(id string, cookies []CookieInfo) {
+func (s *flareStore) updateCookies(id string, cookies []CookieInfo, userAgent string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sess, ok := s.sessions[id]; ok {
 		sess.Cookies = append([]CookieInfo(nil), cookies...)
+		if userAgent != "" {
+			sess.UserAgent = userAgent
+		}
 	}
 }
 
@@ -396,6 +402,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	}
 	var proxy string
 	var sessionCookies []CookieInfo
+	sessionUA := ""
 	if req.Session != "" {
 		var ttl time.Duration
 		if req.SessionTTLMinutes > 0 {
@@ -404,6 +411,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 		sess, _ := s.flares.get(req.Session, ttl)
 		proxy = sess.Proxy
 		sessionCookies = sess.Cookies
+		sessionUA = sess.UserAgent
 	} else {
 		var err error
 		proxy, err = flareProxyURL(req.Proxy)
@@ -427,6 +435,8 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 		WaitInSeconds:     req.WaitInSeconds,
 		ReturnOnlyCookies: req.ReturnOnlyCookies,
 		ReturnScreenshot:  req.ReturnScreenshot,
+		Session:           req.Session != "",
+		SessionUserAgent:  sessionUA,
 	}
 	var result *FlareRequestResult
 	var err error
@@ -458,7 +468,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 		return writeFlareError(c, start, "Error solving the challenge.")
 	}
 	if req.Session != "" {
-		s.flares.updateCookies(req.Session, result.AllCookies)
+		s.flares.updateCookies(req.Session, result.AllCookies, result.UserAgent)
 	}
 	cookies := result.Cookies
 	if cookies == nil {
@@ -581,6 +591,262 @@ func blockFlareMedia(ctx context.Context, p *Page) {
 }
 
 // FlareRequest runs a FlareSolverr-compatible browser request.
+func flareWait(ctx context.Context, seconds int) error {
+	if seconds <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return context.DeadlineExceeded
+		}
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func flareCookieMap(cookies []CookieInfo) map[string]string {
+	out := make(map[string]string, len(cookies))
+	for _, cookie := range cookies {
+		if cookie.Name != "" {
+			out[cookie.Name] = cookie.Value
+		}
+	}
+	return out
+}
+
+// mergeCookieDetails preserves metadata from a prior browser solve and fills in
+// cookies added or changed by a fast-path HTTP response.
+func mergeCookieDetails(previous []CookieInfo, cookies map[string]string, rawURL string) []CookieInfo {
+	out := make([]CookieInfo, 0, len(cookies))
+	seen := make(map[string]bool, len(cookies))
+	for _, cookie := range previous {
+		value, ok := cookies[cookie.Name]
+		if !ok || seen[cookie.Name] {
+			continue
+		}
+		cookie.Value = value
+		out = append(out, cookie)
+		seen[cookie.Name] = true
+	}
+	if len(seen) == len(cookies) {
+		return out
+	}
+	host := ""
+	if parsed, err := url.Parse(rawURL); err == nil {
+		host = parsed.Hostname()
+	}
+	names := make([]string, 0, len(cookies)-len(seen))
+	for name := range cookies {
+		if !seen[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, CookieInfo{Name: name, Value: cookies[name], Domain: host, Path: "/"})
+	}
+	return out
+}
+
+func sameCookieMap(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func appendMissingCookieDetails(out []CookieInfo, seen map[string]bool, cookies map[string]string, rawURL string) []CookieInfo {
+	host := ""
+	if parsed, err := url.Parse(rawURL); err == nil {
+		host = parsed.Hostname()
+	}
+	names := make([]string, 0, len(cookies)-len(seen))
+	for name := range cookies {
+		if !seen[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		out = append(out, CookieInfo{Name: name, Value: cookies[name], Domain: host, Path: "/"})
+	}
+	return out
+}
+
+// preserveCookieDetails keeps existing cookies while updating values present in
+// cookies and appending newly observed ones.
+func preserveCookieDetails(previous []CookieInfo, cookies map[string]string, rawURL string) []CookieInfo {
+	out := make([]CookieInfo, 0, len(previous)+len(cookies))
+	seen := make(map[string]bool, len(cookies))
+	for _, cookie := range previous {
+		if seen[cookie.Name] {
+			continue
+		}
+		if value, ok := cookies[cookie.Name]; ok {
+			cookie.Value = value
+			seen[cookie.Name] = true
+		}
+		out = append(out, cookie)
+	}
+	return appendMissingCookieDetails(out, seen, cookies, rawURL)
+}
+
+func flareSessionCookiesForURL(cookies []CookieInfo, rawURL string) []CookieInfo {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := parsed.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	out := make([]CookieInfo, 0, len(cookies))
+	for _, cookie := range cookies {
+		domain := strings.ToLower(strings.TrimPrefix(cookie.Domain, "."))
+		if domain != "" && host != domain && !strings.HasSuffix(host, "."+domain) {
+			continue
+		}
+		if cookie.Path != "" && !strings.HasPrefix(path, cookie.Path) {
+			continue
+		}
+		if cookie.Secure && !strings.EqualFold(parsed.Scheme, "https") {
+			continue
+		}
+		out = append(out, cookie)
+	}
+	return out
+}
+
+func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOptions) (*FlareRequestResult, bool) {
+	if !b.cfg.CacheEnabled || opts.ReturnScreenshot {
+		return nil, false
+	}
+	if opts.Method != "" && !strings.EqualFold(opts.Method, "GET") {
+		return nil, false
+	}
+	if opts.Session {
+		if strings.TrimSpace(opts.SessionUserAgent) == "" {
+			return nil, false
+		}
+		filtered := flareSessionCookiesForURL(opts.SessionCookies, opts.URL)
+		filtered = append(filtered, opts.Cookies...)
+		cookies := flareCookieMap(filtered)
+		start := time.Now()
+		data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, opts.SessionUserAgent, "html")
+		if !ok || data == nil {
+			return nil, false
+		}
+		details := mergeCookieDetails(filtered, data.Cookies, opts.URL)
+		all := preserveCookieDetails(append(append([]CookieInfo(nil), opts.SessionCookies...), opts.Cookies...), data.Cookies, opts.URL)
+		html := ""
+		if !opts.ReturnOnlyCookies {
+			html = data.HTML
+		}
+		b.log(ctx, slog.LevelInfo, "flare session request completed via http fast path", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
+		return &FlareRequestResult{
+			URL:        data.URL,
+			StatusCode: 200,
+			HTML:       html,
+			Cookies:    details,
+			AllCookies: all,
+			UserAgent:  data.UserAgent,
+		}, true
+	}
+	if len(opts.Cookies) > 0 {
+		return nil, false
+	}
+	key := cacheKey(opts.URL, opts.Proxy)
+	respKey := responseCacheKey("flare", opts.URL, opts.Proxy)
+	cached := b.readValidCache(ctx, key, opts.Proxy)
+	if cached == nil || strings.TrimSpace(cached.UserAgent) == "" {
+		if b.responses != nil {
+			b.responses.Delete(respKey)
+		}
+		return nil, false
+	}
+	if opts.WaitInSeconds == 0 && b.responses != nil {
+		if cachedResp := b.responses.Get(respKey); cachedResp != nil {
+			details := mergeCookieDetails(cached.CookieDetails, cached.Cookies, opts.URL)
+			all := mergeCookieDetails(cached.AllCookies, cached.Cookies, opts.URL)
+			if len(all) == 0 {
+				all = details
+			}
+			html := cachedResp.HTML
+			if opts.ReturnOnlyCookies {
+				html = ""
+			}
+			finalURL := cachedResp.URL
+			if finalURL == "" {
+				finalURL = opts.URL
+			}
+			ua := cachedResp.UserAgent
+			if ua == "" {
+				ua = cached.UserAgent
+			}
+			b.log(ctx, slog.LevelInfo, "flare request served from response cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(finalURL), "bytes", len(html))
+			return &FlareRequestResult{
+				URL:        finalURL,
+				StatusCode: 200,
+				HTML:       html,
+				Cookies:    details,
+				AllCookies: all,
+				UserAgent:  ua,
+			}, true
+		}
+	}
+	cookies := make(map[string]string, len(cached.Cookies))
+	for name, value := range cached.Cookies {
+		cookies[name] = value
+	}
+	start := time.Now()
+	data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, cached.UserAgent, "html")
+	if !ok || data == nil {
+		return nil, false
+	}
+	details := mergeCookieDetails(cached.CookieDetails, data.Cookies, opts.URL)
+	all := mergeCookieDetails(cached.AllCookies, data.Cookies, opts.URL)
+	if len(all) == 0 {
+		all = details
+	}
+	if !sameCookieMap(cached.Cookies, data.Cookies) || len(cached.CookieDetails) == 0 {
+		var exitIP *string
+		if cached.ExitIP != nil {
+			ip := *cached.ExitIP
+			exitIP = &ip
+		}
+		b.Cache.SetDetailed(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP, details, all)
+	}
+	html := ""
+	if !opts.ReturnOnlyCookies {
+		html = data.HTML
+	}
+	if !opts.ReturnOnlyCookies && b.responses != nil {
+		b.responses.Set(respKey, &BrowserData{
+			HTML: data.HTML, URL: data.URL, StatusCode: data.StatusCode,
+			ContentType: data.ContentType, UserAgent: data.UserAgent, Cookies: data.Cookies,
+		}, b.cfg.CookieTTL)
+	}
+	b.log(ctx, slog.LevelInfo, "flare request completed via http fast path", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
+	return &FlareRequestResult{
+		URL:        data.URL,
+		StatusCode: 200,
+		HTML:       html,
+		Cookies:    details,
+		AllCookies: all,
+		UserAgent:  data.UserAgent,
+	}, true
+}
+
 func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
 	timeout := opts.MaxTimeout
 	if timeout <= 0 {
@@ -594,6 +860,12 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	}
 	if relayed {
 		defer b.Relays.Release(opts.Proxy)
+	}
+	if result, ok := b.tryFlareFastPath(jobCtx, opts); ok {
+		if err := flareWait(jobCtx, opts.WaitInSeconds); err != nil {
+			return nil, err
+		}
+		return result, nil
 	}
 	var lease *Lease
 	for i := 0; i < 2; i++ {
@@ -669,15 +941,8 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		return nil, errors.New("Failed to solve Cloudflare challenge")
 	}
 	if opts.WaitInSeconds > 0 {
-		timer := time.NewTimer(time.Duration(opts.WaitInSeconds) * time.Second)
-		select {
-		case <-jobCtx.Done():
-			timer.Stop()
-			if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
-				return nil, context.DeadlineExceeded
-			}
-			return nil, jobCtx.Err()
-		case <-timer.C:
+		if err := flareWait(jobCtx, opts.WaitInSeconds); err != nil {
+			return nil, err
 		}
 	}
 	finalURL := opts.URL
@@ -703,6 +968,24 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		}
 	}
 	ua := mustGetUA(jobCtx, session, p)
+	if !opts.Session && b.cfg.CacheEnabled && (opts.Method == "" || strings.EqualFold(opts.Method, "GET")) {
+		cookieMap := flareCookieMap(cookies)
+		if len(cookieMap) == 0 {
+			cookieMap = flareCookieMap(allCookies)
+		}
+		var exitIP *string
+		if b.cfg.IPCheckEnabled {
+			ip := b.getExitIP(jobCtx, opts.Proxy)
+			exitIP = &ip
+		}
+		b.Cache.SetDetailed(cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
+		if !opts.ReturnOnlyCookies && b.responses != nil {
+			b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
+				HTML: pageHTML, URL: finalURL, StatusCode: 200, UserAgent: ua, Cookies: cookieMap,
+			}, b.cfg.CookieTTL)
+		}
+		b.log(jobCtx, slog.LevelInfo, "flare request cookies cached", "cache_key", cacheKey(opts.URL, opts.Proxy), "cookies_count", len(cookieMap), "all_cookies_count", len(allCookies))
+	}
 	poison = false
 	return &FlareRequestResult{
 		URL:             finalURL,

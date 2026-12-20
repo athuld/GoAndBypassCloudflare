@@ -136,6 +136,19 @@ The FlareSolverr v1 endpoint accepts sessions, `request.get`, `request.post`, pr
 
 Full request/response details are in [docs/USAGE.md](docs/USAGE.md). Environment variables and defaults are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
+## Performance
+
+Benchmarked **2026-12-20** against TRAWL, FlareSolverr and Byparr with the same `/v1` `request.get` workload on three Cloudflare-protected pages: two rounds, one first request and two repeats per page per round, warm browser, cleared target cache and 30s timeout.
+
+| Tool | Verified | Best first | Best repeat | Default CPU (all / matched) | Peak working RAM | Idle CPU | Idle working RAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GoAndBypassCloudflare | 18/18 | 4.5–5.9s | 23–38ms | 41.9s / 18.0s | 787 MiB | 0.01% | 346 MiB |
+| TRAWL economy | 18/18 | 5.6–9.3s | 0.3–0.8s | 56.1s / 22.9s | 1013 MiB | 2.33% | 407 MiB |
+| FlareSolverr | 18/18 | 11.9–13.3s | 11.9–12.3s | 314.8s / 117.8s | 911 MiB | 0.02% | 40 MiB |
+| Byparr | 6/18 | 16.8–20.6s | 6.8–51.1s | 741.4s / 141.2s | 2605 MiB | 75.18% | 813 MiB |
+
+Idle resources were sampled for 10s after each fresh container became ready and its browser pool was warm, before any target traffic. GoAndBypassCloudflare parks its browser pool while idle; FlareSolverr starts its browser lazily on the first request, so its idle figures cover only the API process. TRAWL totals include Redis. Named-session and per-site numbers are supplementary; see [full results](benchmarks/RESULTS.md), [method and reproduction](benchmarks/README.md) and [numeric data](benchmarks/results/latest.json). Results vary by site, IP, host load and challenge.
+
 ## Logging
 
 The server writes structured key=value logs to stderr. Each request gets a trace ID (taken from `X-Request-ID` when valid, otherwise generated) that is returned in the `X-Request-ID` response header and included as `trace_id` in every log line for that request.

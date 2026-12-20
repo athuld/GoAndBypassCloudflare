@@ -51,6 +51,9 @@ type CFBypasser struct {
 	mirror     *RequestMirror
 	mirrorOnce sync.Once
 	responses  *ResponseCache
+
+	fastMu   sync.Mutex
+	fastDoer mirrorDoer
 }
 
 // NewCFBypasser constructs a bypasser. Call Start before sending requests.
@@ -110,6 +113,7 @@ func (b *CFBypasser) InvalidateCookies(rawURL, proxy string) {
 	if b.responses != nil {
 		b.responses.Delete(responseCacheKey("html", rawURL, proxy))
 		b.responses.Delete(responseCacheKey("fetch", rawURL, proxy))
+		b.responses.Delete(responseCacheKey("flare", rawURL, proxy))
 	}
 }
 
@@ -141,6 +145,12 @@ func (b *CFBypasser) Cleanup() {
 	if b.Relays != nil {
 		b.Relays.CloseAll()
 	}
+	b.fastMu.Lock()
+	if b.fastDoer != nil {
+		b.fastDoer.Close()
+		b.fastDoer = nil
+	}
+	b.fastMu.Unlock()
 }
 
 func parseProxyURL(proxy string) (*url.URL, error) {
@@ -764,11 +774,32 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	}
 	preset := tlsPresetForConfig(b.cfg)
 	timeout := 6 * time.Second
-	doer, err := newHTTPClientWithPreset(proxyServer, timeout, true, preset)
-	if err != nil {
-		return nil, false
+	var doer mirrorDoer
+	var closeDoer func()
+	if proxy == "" {
+		b.fastMu.Lock()
+		if b.fastDoer == nil {
+			created, err := newHTTPClientWithPreset("", timeout, true, preset)
+			if err == nil {
+				b.fastDoer = created
+			}
+		}
+		doer = b.fastDoer
+		b.fastMu.Unlock()
+		if doer == nil {
+			return nil, false
+		}
+	} else {
+		created, err := newHTTPClientWithPreset(proxyServer, timeout, true, preset)
+		if err != nil {
+			return nil, false
+		}
+		doer = created
+		closeDoer = created.Close
 	}
-	defer doer.Close()
+	if closeDoer != nil {
+		defer closeDoer()
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := fhttp.NewRequestWithContext(reqCtx, "GET", rawURL, nil)
@@ -797,7 +828,13 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	if len(cachedCookies) > 0 {
 		req.Header.Set("Cookie", cookieHeader(cachedCookies))
 	}
-	resp, err := doer.Do(req)
+	var resp *fhttp.Response
+	finalURL := rawURL
+	if hd, ok := doer.(*httpcloakDoer); ok {
+		resp, finalURL, err = hd.doWithFinalURL(req)
+	} else {
+		resp, err = doer.Do(req)
+	}
 	if err != nil {
 		b.log(ctx, slog.LevelDebug, "http fast path failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return nil, false
@@ -835,7 +872,10 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	for k, v := range parseSetCookieMap(resp.Header) {
 		cookies[k] = v
 	}
-	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: rawURL, UserAgent: ua, Cookies: cookies}
+	if finalURL == "" {
+		finalURL = rawURL
+	}
+	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, UserAgent: ua, Cookies: cookies}
 	if mode == "html" {
 		data.HTML = string(body)
 	} else {

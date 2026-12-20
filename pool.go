@@ -158,6 +158,9 @@ func (p *BrowserPool) Start(ctx context.Context) error {
 			path = b.Path()
 		}
 		p.logger.Debug("browser slot started", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path)
+		if sleeper, ok := slot.browser.(interface{ Suspend() }); ok {
+			sleeper.Suspend()
+		}
 		p.idle <- slot
 	}
 	kind, path := "", ""
@@ -234,6 +237,9 @@ func (p *BrowserPool) Acquire(ctx context.Context) (*Lease, error) {
 		}
 		slot.state = "busy"
 		p.mu.Unlock()
+		if waker, ok := slot.browser.(interface{ Resume() }); ok {
+			waker.Resume()
+		}
 		return &Lease{pool: p, slot: slot}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -284,6 +290,9 @@ func (l *Lease) Release(poison bool) {
 	}
 	slot.state = "idle"
 	p.mu.Unlock()
+	if sleeper, ok := slot.browser.(interface{ Suspend() }); ok {
+		sleeper.Suspend()
+	}
 	select {
 	case p.idle <- slot:
 	case <-p.stopCh:
@@ -340,6 +349,9 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 					path = b.Path()
 				}
 				p.logger.Info("browser slot restarted", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path, "attempts", attempt+1)
+				if sleeper, ok := slot.browser.(interface{ Suspend() }); ok {
+					sleeper.Suspend()
+				}
 				select {
 				case p.idle <- slot:
 				case <-p.stopCh:

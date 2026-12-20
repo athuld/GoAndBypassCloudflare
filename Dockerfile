@@ -8,7 +8,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/goandbypasscloudflare ./cmd/goandbypasscloudflare
 
 FROM debian:bookworm-slim AS camoufox
-ARG CAMOUFOX_VERSION=159.0-beta.48
+ARG CAMOUFOX_VERSION=159.0-beta.43
 ARG CAMOUFOX_URL=
 ARG TARGETARCH
 ENV DEBIAN_FRONTEND=noninteractive
@@ -18,8 +18,14 @@ RUN apt-get update \
 RUN set -eux; \
     arch="${TARGETARCH:-amd64}"; \
     case "$arch" in amd64) asset_arch="x86_64" ;; arm64) asset_arch="arm64" ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac; \
-    url="${CAMOUFOX_URL:-https://github.com/daijro/camoucat/releases/download/v${CAMOUFOX_VERSION}/camoucat-${CAMOUFOX_VERSION}-lin.${asset_arch}.zip}"; \
-    curl -fsSL --retry 3 -o /tmp/camoufox.zip "$url"; \
+    if [ -n "$CAMOUFOX_URL" ]; then \
+        curl -fsSL --retry 3 -o /tmp/camoufox.zip "$CAMOUFOX_URL"; \
+    else \
+        base="https://github.com/daijro/camoucat/releases/download/v${CAMOUFOX_VERSION}"; \
+        if ! curl -fsSL --retry 3 -o /tmp/camoufox.zip "${base}/camoufox-${CAMOUFOX_VERSION}-lin.${asset_arch}.zip"; then \
+            curl -fsSL --retry 3 -o /tmp/camoufox.zip "${base}/camoucat-${CAMOUFOX_VERSION}-lin.${asset_arch}.zip"; \
+        fi; \
+    fi; \
     mkdir -p /opt/camoufox; \
     unzip -q /tmp/camoufox.zip -d /opt/camoufox; \
     rm -f /tmp/camoufox.zip; \
@@ -34,9 +40,15 @@ FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 tini \
-        libgtk-3-0 libx11-xcb1 libxcursor1 libxcomposite1 libxdamage1 libxfixes3 \
-        libxrandr2 libasound2 libdbus-glib-1-2 libcairo-gobject2 libgdk-pixbuf-2.0-0 \
-        libpangocairo-1.0-0 libxss1 libxtst6 libgbm1 libdrm2 libxkbcommon0 \
+        libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
+        libgtk-3-0 libx11-6 libx11-xcb1 libxcb1 libxcb-shm0 libxext6 \
+        libxcursor1 libxcomposite1 libxdamage1 libxfixes3 libxi6 \
+        libxrandr2 libxrender1 libasound2 libdbus-1-3 libdbus-glib-1-2 \
+        libcairo2 libcairo-gobject2 libgdk-pixbuf-2.0-0 libfontconfig1 libglib2.0-0 \
+        libnspr4 libnss3 libpango-1.0-0 libpangocairo-1.0-0 \
+        libxss1 libxtst6 libgbm1 libdrm2 libxkbcommon0 \
+        libgl1 libgl1-mesa-dri libglx-mesa0 libvulkan1 \
+        fonts-liberation xvfb ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 app
 COPY --from=camoufox /opt/camoufox /opt/camoufox
@@ -48,8 +60,5 @@ ENV CF_HEADLESS=true \
     PORT=8000
 USER app
 EXPOSE 8000
-
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["/usr/local/bin/goandbypasscloudflare", "healthcheck"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/goandbypasscloudflare"]

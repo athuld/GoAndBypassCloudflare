@@ -367,14 +367,37 @@ func (p *Page) Navigate(ctx context.Context, rawURL string, timeout time.Duratio
 	defer cancel()
 	load, unsub := p.browser.conn.subscribe(p.sessionID, "Page.loadEventFired")
 	defer unsub()
+	lifecycle, unsubLifecycle := p.browser.conn.subscribe(p.sessionID, "Page.lifecycleEvent")
+	defer unsubLifecycle()
 	var res struct {
 		ErrorText string `json:"errorText"`
+		LoaderID  string `json:"loaderId"`
 	}
 	if err := p.call(navCtx, "Page.navigate", map[string]any{"url": rawURL}, &res); err != nil {
 		return err
 	}
 	if res.ErrorText != "" {
 		return fmt.Errorf("navigation failed: %s", res.ErrorText)
+	}
+	if p.browser.kind == browserKindCamoufox && res.LoaderID != "" {
+		// Camoufox can emit the initial about:blank load after this
+		// subscription. Wait for the lifecycle load of this navigation instead.
+		for {
+			select {
+			case raw := <-lifecycle.ch:
+				var ev struct {
+					Name     string `json:"name"`
+					LoaderID string `json:"loaderId"`
+				}
+				if json.Unmarshal(raw, &ev) == nil && ev.Name == "load" && ev.LoaderID == res.LoaderID {
+					return nil
+				}
+			case <-lifecycle.done:
+				return errors.New("CDP connection closed during navigation")
+			case <-navCtx.Done():
+				return fmt.Errorf("navigation timed out after %s", timeout)
+			}
+		}
 	}
 	select {
 	case <-load.ch:

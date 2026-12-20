@@ -89,6 +89,9 @@ type Browser struct {
 	dirty   atomic.Bool
 	quit    sync.Once
 	waitErr atomic.Value
+
+	suspendMu sync.Mutex
+	suspended bool
 }
 
 // LaunchBrowser starts a browser with a fresh temporary profile.
@@ -238,6 +241,99 @@ func waitDevTools(ctx context.Context, profile string, exitCh <-chan struct{}, t
 // PID returns the browser process id.
 func (b *Browser) PID() int { return b.pid }
 
+// browserProcessTree returns the browser process and its descendants in BFS
+// order. Reading /proc directly works when perf_event/proc children files are
+// unavailable or restricted.
+func (b *Browser) browserProcessTree() []int {
+	if b == nil || b.pid <= 1 || b.kind == "" || (b.cmd == nil && b.bridge == nil) {
+		return nil
+	}
+	children := map[int][]int{}
+	if entries, err := os.ReadDir("/proc"); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			pid, err := strconv.Atoi(entry.Name())
+			if err != nil || pid <= 0 {
+				continue
+			}
+			raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			if err != nil {
+				continue
+			}
+			closeParen := strings.LastIndexByte(string(raw), ')')
+			if closeParen < 0 || closeParen+2 >= len(raw) {
+				continue
+			}
+			fields := strings.Fields(string(raw[closeParen+2:]))
+			if len(fields) < 2 {
+				continue
+			}
+			ppid, err := strconv.Atoi(fields[1])
+			if err == nil && ppid > 0 {
+				children[ppid] = append(children[ppid], pid)
+			}
+		}
+	}
+	seen := map[int]bool{}
+	order := make([]int, 0, 8)
+	queue := []int{b.pid}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		if seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		order = append(order, pid)
+		for _, child := range children[pid] {
+			if !seen[child] {
+				queue = append(queue, child)
+			}
+		}
+	}
+	return order
+}
+
+// Suspend freezes the browser and all of its helper processes while the pool
+// holds it idle. Resuming on Acquire keeps idle CPU near zero without tearing
+// down the warm process tree.
+func (b *Browser) Suspend() {
+	if b == nil {
+		return
+	}
+	b.suspendMu.Lock()
+	defer b.suspendMu.Unlock()
+	if b.suspended {
+		return
+	}
+	pids := b.browserProcessTree()
+	if len(pids) == 0 {
+		return
+	}
+	for _, pid := range pids {
+		_ = syscall.Kill(pid, syscall.SIGSTOP)
+	}
+	b.suspended = true
+}
+
+// Resume continues a browser suspended by Suspend.
+func (b *Browser) Resume() {
+	if b == nil {
+		return
+	}
+	b.suspendMu.Lock()
+	defer b.suspendMu.Unlock()
+	if !b.suspended {
+		return
+	}
+	for _, pid := range b.browserProcessTree() {
+		_ = syscall.Kill(pid, syscall.SIGCONT)
+	}
+	b.suspended = false
+}
+
 // Kind reports the detected browser family: camoufox or chromium.
 func (b *Browser) Kind() string {
 	if b == nil {
@@ -287,6 +383,7 @@ func (b *Browser) Quit() {
 		return
 	}
 	b.quit.Do(func() {
+		b.Resume()
 		if b.bridge != nil {
 			if b.conn != nil {
 				_ = b.conn.Close()

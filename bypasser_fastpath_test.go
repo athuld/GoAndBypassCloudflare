@@ -59,6 +59,65 @@ func TestHTTPFastPathAndResponseCache(t *testing.T) {
 	}
 }
 
+func TestFlareRequestFastPathUsesCachedClearance(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		if r.Header.Get("Cookie") != "cf_clearance=token" || r.Header.Get("User-Agent") != "Cached UA" {
+			http.Error(w, "missing clearance headers", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<html><head><title>Fast Page</title></head><body>fresh</body></html>")
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+	b, err := NewCFBypasser(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Cleanup()
+	target := srv.URL + "/start"
+	details := []CookieInfo{{Name: "cf_clearance", Value: "token", Domain: "127.0.0.1", Path: "/"}}
+	b.Cache.SetDetailed(cacheKey(target, ""), map[string]string{"cf_clearance": "token"}, "Cached UA", time.Minute, nil, details, details)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for attempt := 1; attempt <= 2; attempt++ {
+		res, err := b.FlareRequest(ctx, FlareRequestOptions{URL: target, Method: "GET", MaxTimeout: 5 * time.Second})
+		if err != nil || res == nil {
+			t.Fatalf("attempt %d: res=%v err=%v", attempt, res, err)
+		}
+		if res.URL != srv.URL+"/final" || res.StatusCode != 200 || res.HTML == "" || res.UserAgent != "Cached UA" {
+			t.Fatalf("attempt %d: unexpected result: %+v", attempt, res)
+		}
+		if len(res.Cookies) != 1 || res.Cookies[0].Name != "cf_clearance" || res.Cookies[0].Value != "token" {
+			t.Fatalf("attempt %d: unexpected cookies: %+v", attempt, res.Cookies)
+		}
+		if res.ChallengeSolved {
+			t.Fatalf("attempt %d: fast path should not claim a browser challenge solve", attempt)
+		}
+	}
+	if hits.Load() != 2 { // first request follows one redirect; second request uses the response cache
+		t.Fatalf("expected one fresh fast-path fetch with redirect, got %d upstream hits", hits.Load())
+	}
+	b.responses.Clear()
+	res, err := b.FlareRequest(ctx, FlareRequestOptions{URL: target, Method: "GET", MaxTimeout: 5 * time.Second})
+	if err != nil || res == nil || res.URL != srv.URL+"/final" {
+		t.Fatalf("after response-cache clear: res=%v err=%v", res, err)
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("expected a fresh fast-path fetch after cache clear, got %d upstream hits", hits.Load())
+	}
+}
+
 func TestHTTPFastPathRejectsChallengePage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

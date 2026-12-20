@@ -925,7 +925,7 @@ func camoufoxExecutablesIn(dir string) []string {
 	case "windows":
 		names = []string{"camoufox.exe", "camoucat.exe"}
 	default:
-		names = []string{"camoufox-bin", "camoufox", "camoucat-bin", "camoucat", "chrome"}
+		names = []string{"camoufox-bin", "camoufox", "camoucat-bin", "camoucat"}
 	}
 	for _, name := range names {
 		p := filepath.Join(dir, name)

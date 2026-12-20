@@ -147,9 +147,7 @@ func TestHTTPCloakAdapterProxy(t *testing.T) {
 
 func TestTLSProfileSelection(t *testing.T) {
 	t.Setenv("CAMOUFOX_CACHE_DIR", t.TempDir())
-	t.Setenv("CLOAKBROWSER_CACHE_DIR", t.TempDir())
 	t.Setenv("CAMOUFOX_BINARY_PATH", "")
-	t.Setenv("CLOAKBROWSER_BINARY_PATH", "")
 	cfg := DefaultConfig()
 	if got := tlsPresetForConfig(cfg); got != "firefox-latest" {
 		t.Fatalf("default preset = %q, want firefox-latest", got)

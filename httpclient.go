@@ -146,7 +146,7 @@ func tlsPresetForConfig(cfg Config) string {
 	if preset := strings.TrimSpace(cfg.TLSProfile); preset != "" {
 		return preset
 	}
-	if _, kind, err := FindBrowser(cfg.BrowserPath); err == nil && (kind == browserKindCloak || kind == browserKindChromium) {
+	if _, kind, err := FindBrowser(cfg.BrowserPath); err == nil && kind == browserKindChromium {
 		return "chrome-latest"
 	}
 	return "firefox-latest"

@@ -60,13 +60,11 @@ These environment variables apply to FlareSolverr `POST /v1` requests that do no
 
 Logs are structured key=value lines on stderr with a `trace_id` on every request-scoped entry and completion logs for each request (method, path, redacted query, status, duration). Proxy credentials, auth tokens and sensitive query parameters are redacted.
 
-## Browser (Camoufox default; CloakBrowser/Chromium optional)
+## Browser (Camoufox default; Chromium optional)
 
 | Variable | Default | Description |
 |---|---|---|
 | `CF_BROWSER_PATH` | auto-detect | Explicit browser executable. Takes precedence over everything else. |
-| `CLOAKBROWSER_BINARY_PATH` | unset | CloakBrowser executable override (also understood by the official CloakBrowser wrapper). Selected when `CF_BROWSER_PATH` is not set. |
-| `CLOAKBROWSER_CACHE_DIR` | `~/.cloakbrowser` | CloakBrowser binary cache directory. The newest `chromium-<version>*/chrome` build is selected automatically. |
 | `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` | unset | Camoufox executable override. Selected before cache auto-detection. |
 | `CAMOUFOX_CACHE_DIR` | platform cache (`~/.cache/camoufox` on Linux) | Camoufox build directory. When set, only this directory is checked for Camoufox builds. |
 | `CAMOUFOX_INSTALL_DIR` | unset | Additional directory checked for Camoufox executables. `/opt/camoufox` is always checked. |
@@ -79,9 +77,9 @@ Logs are structured key=value lines on stderr with a `trace_id` on every request
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
 | `PORT` | `8000` | Port for the server and the CLI default / Docker healthcheck. |
 
-Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, the Camoufox cache, then the optional CloakBrowser override/cache. Camoufox is the default engine.
+Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the Camoufox cache. Camoufox is the default engine.
 
-Each browser is launched with a unique temporary profile, with WebRTC non-proxied UDP disabled. CloakBrowser uses its built-in source-level fingerprint patches with no wrapper. Chromium/CloakBrowser use a DevTools port; Camoufox is launched through an embedded Go Juggler bridge and gets fail-closed Firefox proxy preferences (`network.proxy.failover_direct=false`, `network.proxy.no_proxies_on=""`, `network.proxy.allow_hijacking_localhost=true`, `network.proxy.socks_remote_dns=true`). Headless mode replaces `HeadlessChrome` in Chromium user agents with `Chrome` and relaunches so frames inherit it.
+Each browser is launched with a unique temporary profile, with WebRTC non-proxied UDP disabled. Chromium uses a DevTools port; Camoufox is launched through an embedded Go Juggler bridge and gets fail-closed Firefox proxy preferences (`network.proxy.failover_direct=false`, `network.proxy.no_proxies_on=""`, `network.proxy.allow_hijacking_localhost=true`, `network.proxy.socks_remote_dns=true`). Headless mode replaces `HeadlessChrome` in Chromium user agents with `Chrome` and relaunches so frames inherit it.
 
 ## TLS and HTTP fingerprinting
 
@@ -89,7 +87,7 @@ Mirroring, downloads and exit-IP checks use [httpcloak](https://github.com/sarda
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_TLS_PROFILE` | auto | httpcloak preset name. Auto selects `firefox-latest` for Camoufox and `chrome-latest` for Chromium/CloakBrowser. Examples: `firefox-148`, `firefox-latest-linux`, `chrome-latest`. |
+| `CF_TLS_PROFILE` | auto | httpcloak preset name. Auto selects `firefox-latest` for Camoufox and `chrome-latest` for Chromium. Examples: `firefox-148`, `firefox-latest-linux`, `chrome-latest`. |
 
 The selected profile is paired with headers and User-Agent from the cleared browser session; httpcloak runs in TLS-only header mode so the browser's fetched headers are preserved while its TLS/HTTP2 fingerprint is applied.
 

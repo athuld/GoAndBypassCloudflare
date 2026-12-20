@@ -1,6 +1,6 @@
 # GoAndBypassCloudflare
 
-GoAndBypassCloudflare runs Cloudflare challenges in a reused pool of Camoufox browsers (with optional CloakBrowser/Chromium overrides) and exposes them through an HTTP API and an importable Go package. Sessions are isolated in disposable browser contexts, so concurrent requests and per-request proxies work without restarting the browser.
+GoAndBypassCloudflare runs Cloudflare challenges in a reused pool of Camoufox browsers (with optional Chromium override) and exposes them through an HTTP API and an importable Go package. Sessions are isolated in disposable browser contexts, so concurrent requests and per-request proxies work without restarting the browser.
 
 - Clearance cookies, rendered HTML, raw response bytes and Turnstile tokens: `/cookies`, `/html`, `/fetch`, `/turnstile`
 - Request mirroring on any path and HTTP method with browser-matched TLS/HTTP2/HTTP3 fingerprints via httpcloak (Firefox profile for Camoufox, Chrome for Chromium-family fallbacks)
@@ -30,7 +30,7 @@ curl "http://localhost:8000/api/data" -H "x-hostname: example.com"
 
 ## Run locally
 
-Requires Go 1.27+ and Camoufox installed. CloakBrowser or Chromium can be selected explicitly if needed.
+Requires Go 1.27+ and Camoufox installed. Chromium can be selected explicitly via `CF_BROWSER_PATH` if needed.
 
 ```bash
 go build ./cmd/goandbypasscloudflare
@@ -54,9 +54,8 @@ The browser is selected automatically in this order:
 1. `CF_BROWSER_PATH` (explicit executable)
 2. `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`
 3. `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the newest Camoufox build in `CAMOUFOX_CACHE_DIR` / `~/.cache/camoufox` (or the platform cache directory)
-4. `CLOAKBROWSER_BINARY_PATH`, then newest `chromium-<version>*/chrome` under `CLOAKBROWSER_CACHE_DIR` (default `~/.cloakbrowser/`)
 
-Camoufox is the default engine. Mirroring automatically uses httpcloak's Firefox TLS/HTTP2 fingerprint to match the browser session; Chromium-family overrides use the Chrome profile. Set `CF_TLS_PROFILE` to override the httpcloak preset.
+Camoufox is the default engine. Mirroring automatically uses httpcloak's Firefox TLS/HTTP2 fingerprint to match the browser session; Chromium overrides use the Chrome profile. Set `CF_TLS_PROFILE` to override the httpcloak preset.
 
 ### Camoufox
 
@@ -77,23 +76,6 @@ CAMOUFOX_DIR="$HOME/.cache/camoufox" \
 ```
 
 The Docker image runs headless; leave `--headless` off when running locally with a display for the best stealth.
-
-### CloakBrowser
-
-CloakBrowser's stealth Chromium binary is available as an optional override. It speaks standard CDP, so no wrapper is needed, and uses the binary's built-in source-level fingerprint spoofing. Download the CloakBrowser binary through its official installer/release and point the server at it:
-
-```bash
-export CLOAKBROWSER_BINARY_PATH="$HOME/.cloakbrowser/chromium-159.0.8154.58.1-pro/chrome"
-./goandbypasscloudflare --browsers 3
-```
-
-With Docker, mount the extracted CloakBrowser directory and select it with the Chromium override:
-
-```bash
-CLOAKBROWSER_DIR="$HOME/.cloakbrowser/chromium-159.0.8154.58.1-pro" \
-  docker compose -f docker-compose.yml -f docker-compose.cloak.yml up -d --build
-```
-
 
 ## Go package
 
@@ -174,7 +156,7 @@ docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
 
 A pre-commit hook runs `go test -count=1 ./...` and blocks the commit if any test fails. Enable it after cloning with `git config core.hooksPath .githooks`.
 
-Browser integration tests use the local Camoufox (or explicitly configured CloakBrowser/Chromium) binary when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. The optional live Turnstile test uses Cloudflare's dummy keys and runs with `CF_TEST_TURNSTILE_LIVE=1 go test -run TestLiveTurnstileDummyKeys ./...`. Live tests against real Cloudflare-protected sites (`radar.cloudflare.com` and `nowsecure.nl`) run with `CF_TEST_REAL_SITES=1 go test -run TestLiveRealCloudflareSites ./...`.
+Browser integration tests use the local Camoufox (or explicitly configured Chromium) binary when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. The optional live Turnstile test uses Cloudflare's dummy keys and runs with `CF_TEST_TURNSTILE_LIVE=1 go test -run TestLiveTurnstileDummyKeys ./...`. Live tests against real Cloudflare-protected sites (`radar.cloudflare.com` and `nowsecure.nl`) run with `CF_TEST_REAL_SITES=1 go test -run TestLiveRealCloudflareSites ./...`.
 
 ## License
 

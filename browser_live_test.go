@@ -214,7 +214,7 @@ func TestLiveBrowserPerContextProxy(t *testing.T) {
 		t.Skipf("browser launch unavailable: %v", err)
 	}
 	defer browser.Quit()
-	if browser.Kind() != browserKindCamoufox && browser.Kind() != browserKindCloak && browser.Kind() != browserKindChromium {
+	if browser.Kind() != browserKindCamoufox && browser.Kind() != browserKindChromium {
 		t.Skipf("proxy context test supports CDP/Camoufox browsers, got %s", browser.Kind())
 	}
 

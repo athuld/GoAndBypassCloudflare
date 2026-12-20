@@ -7,8 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,14 +16,12 @@ import (
 )
 
 const (
-	browserKindCloak    = "cloakbrowser"
 	browserKindCamoufox = "camoufox"
 	browserKindChromium = "chromium"
 )
 
 // FindBrowser resolves the browser executable and its kind. Camoufox is the
-// default; explicit environment variables and CloakBrowser remain optional
-// overrides.
+// default; an explicit path selects Chromium or another override.
 func FindBrowser(explicit string) (string, string, error) {
 	if explicit != "" {
 		if _, err := os.Stat(explicit); err != nil {
@@ -44,15 +40,6 @@ func FindBrowser(explicit string) (string, string, error) {
 	if p := findCamoufoxInCache(); p != "" {
 		return p, browserKindCamoufox, nil
 	}
-	if envPath := strings.TrimSpace(os.Getenv("CLOAKBROWSER_BINARY_PATH")); envPath != "" {
-		if _, err := os.Stat(envPath); err != nil {
-			return "", "", fmt.Errorf("CLOAKBROWSER_BINARY_PATH does not exist: %s", envPath)
-		}
-		return envPath, browserKindCloak, nil
-	}
-	if p := findCloakBrowserInCache(); p != "" {
-		return p, browserKindCloak, nil
-	}
 	for _, p := range camoufoxCandidates() {
 		if fileExists(p) {
 			return p, browserKindCamoufox, nil
@@ -61,152 +48,20 @@ func FindBrowser(explicit string) (string, string, error) {
 	return "", "", errors.New("Camoufox not found; install it, set CF_BROWSER_PATH or CAMOUFOX_BINARY_PATH")
 }
 
-func cloakCacheDir() string {
-	if custom := strings.TrimSpace(os.Getenv("CLOAKBROWSER_CACHE_DIR")); custom != "" {
-		return custom
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".cloakbrowser")
-}
-
-func cloakExecutableRel() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return filepath.Join("Chromium.app", "Contents", "MacOS", "Chromium")
-	case "windows":
-		return "chrome.exe"
-	default:
-		return "chrome"
-	}
-}
-
-func isCloakVersionDir(name string) bool {
-	if !strings.HasPrefix(name, "chromium-") {
-		return false
-	}
-	rest := name[len("chromium-"):]
-	return len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9'
-}
-
-func versionNumbers(name string) []int {
-	var parts []int
-	current := 0
-	inNumber := false
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c >= '0' && c <= '9' {
-			current = current*10 + int(c-'0')
-			inNumber = true
-		} else if inNumber {
-			parts = append(parts, current)
-			current = 0
-			inNumber = false
-		}
-	}
-	if inNumber {
-		parts = append(parts, current)
-	}
-	return parts
-}
-
-func compareVersions(a, b []int) int {
-	n := len(a)
-	if len(b) > n {
-		n = len(b)
-	}
-	for i := 0; i < n; i++ {
-		av, bv := 0, 0
-		if i < len(a) {
-			av = a[i]
-		}
-		if i < len(b) {
-			bv = b[i]
-		}
-		if av != bv {
-			if av > bv {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
-}
-
-func findCloakBrowserInCache() string {
-	dir := cloakCacheDir()
-	if dir == "" {
-		return ""
-	}
-	rel := cloakExecutableRel()
-	var candidates []string
-	if rootExe := filepath.Join(dir, rel); fileExists(rootExe) {
-		candidates = append(candidates, rootExe)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !isCloakVersionDir(entry.Name()) {
-			continue
-		}
-		exe := filepath.Join(dir, entry.Name(), rel)
-		if fileExists(exe) {
-			candidates = append(candidates, exe)
-		}
-	}
-	if len(candidates) == 0 {
-		return ""
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		vi := versionNumbers(filepath.Base(filepath.Dir(candidates[i])))
-		if filepath.Base(filepath.Dir(candidates[i])) == "." {
-			vi = versionNumbers(filepath.Base(candidates[i]))
-		}
-		// Compare the directory name for nested builds; fall back to full path.
-		di := filepath.Base(filepath.Dir(candidates[i]))
-		dj := filepath.Base(filepath.Dir(candidates[j]))
-		if isCloakVersionDir(di) && isCloakVersionDir(dj) {
-			return compareVersions(vi, versionNumbers(dj)) > 0
-		}
-		return candidates[i] > candidates[j]
-	})
-	return candidates[0]
-}
-
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }
 
 func detectBrowserKind(path string) string {
-	normalized := strings.ReplaceAll(filepath.Clean(path), "\\", "/")
-	if envPath := strings.TrimSpace(os.Getenv("CLOAKBROWSER_BINARY_PATH")); envPath != "" {
-		if filepath.Clean(envPath) == filepath.Clean(path) {
-			return browserKindCloak
-		}
-	}
 	if isCamoufoxKind(path) {
 		return browserKindCamoufox
-	}
-	for _, part := range strings.Split(normalized, "/") {
-		partLower := strings.ToLower(part)
-		if partLower == ".cloakbrowser" || strings.HasPrefix(partLower, "cloakbrowser") || isCloakVersionDir(partLower) || strings.HasPrefix(partLower, "fingerprint-chromium") {
-			return browserKindCloak
-		}
 	}
 	return browserKindChromium
 }
 
 // browserArgs builds flags for Chromium-family fallback browsers.
 func browserArgs(locale string) []string {
-	return browserArgsForKind(browserKindChromium, locale)
-}
-
-func browserArgsForKind(_, locale string) []string {
 	langList := strings.Replace(AcceptLanguage(locale), ";q=0.9", "", 1)
 	return []string{
 		"--no-first-run",
@@ -262,7 +117,7 @@ func launchBrowserOnce(ctx context.Context, cfg Config, uaOverride string) (*Bro
 	if err != nil {
 		return nil, err
 	}
-	args := browserArgsForKind(kind, cfg.Locale)
+	args := browserArgs(cfg.Locale)
 	args = append(args, "--remote-debugging-port=0", "--user-data-dir="+profile)
 	if cfg.Headless {
 		args = append(args, "--headless=new")
@@ -383,7 +238,7 @@ func waitDevTools(ctx context.Context, profile string, exitCh <-chan struct{}, t
 // PID returns the browser process id.
 func (b *Browser) PID() int { return b.pid }
 
-// Kind reports the detected browser family: camoufox, cloakbrowser, or chromium.
+// Kind reports the detected browser family: camoufox or chromium.
 func (b *Browser) Kind() string {
 	if b == nil {
 		return ""

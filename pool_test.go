@@ -385,68 +385,7 @@ func TestPoolRestartStopsAfterStop(t *testing.T) {
 	}
 }
 
-func TestFindBrowserCloakBrowserSupport(t *testing.T) {
-	t.Setenv("CLOAKBROWSER_BINARY_PATH", "")
-	t.Setenv("CAMOUFOX_BINARY_PATH", "")
-	t.Setenv("CAMOUFOX_EXECUTABLE", "")
-	t.Setenv("CAMOUFOX_INSTALL_DIR", "")
-	t.Setenv("CAMOUFOX_CACHE_DIR", t.TempDir())
-	explicit := filepath.Join(t.TempDir(), "chromium")
-	if err := os.WriteFile(explicit, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cache := t.TempDir()
-	oldDir := filepath.Join(cache, "chromium-145.0.0.0-pro")
-	newDir := filepath.Join(cache, "chromium-159.0.8154.58.1-pro")
-	for _, dir := range []string{oldDir, newDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, cloakExecutableRel()), []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("CLOAKBROWSER_CACHE_DIR", cache)
-
-	path, kind, err := FindBrowser("")
-	if err != nil || path != filepath.Join(newDir, cloakExecutableRel()) || kind != browserKindCloak {
-		t.Fatalf("cache detection = %q, %q, %v", path, kind, err)
-	}
-	path, kind, err = FindBrowser(explicit)
-	if err != nil || path != explicit || kind != browserKindChromium {
-		t.Fatalf("explicit detection = %q, %q, %v", path, kind, err)
-	}
-	if _, _, err := FindBrowser(filepath.Join(t.TempDir(), "missing")); err == nil || !strings.Contains(err.Error(), "CF_BROWSER_PATH does not exist") {
-		t.Fatalf("missing explicit error = %v", err)
-	}
-
-	envBin := filepath.Join(t.TempDir(), "chrome")
-	if err := os.WriteFile(envBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CLOAKBROWSER_BINARY_PATH", envBin)
-	path, kind, err = FindBrowser("")
-	if err != nil || path != envBin || kind != browserKindCloak {
-		t.Fatalf("CLOAKBROWSER_BINARY_PATH detection = %q, %q, %v", path, kind, err)
-	}
-	t.Setenv("CLOAKBROWSER_BINARY_PATH", filepath.Join(t.TempDir(), "absent"))
-	if _, _, err := FindBrowser(""); err == nil || !strings.Contains(err.Error(), "CLOAKBROWSER_BINARY_PATH does not exist") {
-		t.Fatalf("missing CLOAKBROWSER_BINARY_PATH error = %v", err)
-	}
-
-	cloakArgs := strings.Join(browserArgsForKind(browserKindCloak, "en-US"), "\n")
-	if strings.Contains(cloakArgs, "host-resolver-rules") {
-		t.Fatalf("cloak args should not include resolver rules: %s", cloakArgs)
-	}
-	for _, want := range []string{"--no-first-run", "--disable-dev-shm-usage", "--lang=en-US", "--accept-lang=en-US,en", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"} {
-		if !strings.Contains(cloakArgs, want) {
-			t.Errorf("cloak args missing %q", want)
-		}
-	}
-}
-
 func TestFindBrowserCamoufoxSupport(t *testing.T) {
-	t.Setenv("CLOAKBROWSER_BINARY_PATH", "")
 	t.Setenv("CAMOUFOX_BINARY_PATH", "")
 	t.Setenv("CAMOUFOX_EXECUTABLE", "")
 	t.Setenv("CAMOUFOX_INSTALL_DIR", "")

@@ -38,6 +38,14 @@ func envIntOr(key string, def int) int {
 	return n
 }
 
+func envBoolOr(key string, def bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	if v == "" {
+		return def
+	}
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	defPort := envIntOr("PORT", 8000)
 	defBrowsers := envIntOr("CF_BROWSERS", 3)
@@ -45,6 +53,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	if defLogLevel == "" {
 		defLogLevel = "info"
 	}
+	defCache := envBoolOr("CF_CACHE_ENABLED", true)
 	cfg := cliConfig{}
 	fs := flag.NewFlagSet("goandbypasscloudflare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -54,7 +63,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.StringVar(&cfg.logLevel, "log-level", defLogLevel, "Log level: debug, info, warn or error (env CF_LOG_LEVEL)")
 	fs.IntVar(&cfg.browsers, "browsers", defBrowsers, "Number of reused browsers per worker (default 3)")
 	fs.BoolVar(&cfg.headless, "headless", false, "Run browsers headless (Cloudflare may detect it)")
-	fs.BoolVar(&cfg.enableCache, "enable-cache", false, "Cache clearance cookies and reuse mirror sessions (env CF_CACHE_ENABLED)")
+	fs.BoolVar(&cfg.enableCache, "enable-cache", defCache, "Cache clearance cookies and reuse mirror sessions; set false to disable (env CF_CACHE_ENABLED)")
 	fs.StringVar(&cfg.authToken, "auth-token", "", "Require this value in the x-auth-token header on every request (env CF_AUTH_TOKEN)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -81,6 +90,8 @@ func applyEnv(cfg cliConfig) {
 	}
 	if cfg.enableCache {
 		_ = os.Setenv("CF_CACHE_ENABLED", "true")
+	} else {
+		_ = os.Setenv("CF_CACHE_ENABLED", "false")
 	}
 	if cfg.authToken != "" {
 		_ = os.Setenv("CF_AUTH_TOKEN", cfg.authToken)

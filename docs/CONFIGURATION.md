@@ -8,13 +8,13 @@ Every variable is optional and falls back to the default shown. `DefaultConfig()
 |---|---|---|
 | `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, `/`, `/v1`, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. |
 
-## Caching (off by default)
+## Caching (on by default)
 
-With caching disabled nothing is read from or written to disk, every request solves the challenge in a fresh browser context, and mirroring opens and closes a fresh HTTP session per request.
+Caching is enabled by default. Set `CF_CACHE_ENABLED=false` (or `--enable-cache=false`) to disable it. With caching disabled nothing is read from or written to disk, every request solves the challenge in a fresh browser context, and mirroring opens and closes a fresh HTTP session per request.
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_CACHE_ENABLED` | `false` | Cache clearance cookies (memory + `cf_cookie_cache.json`), bounded HTML/body responses, and mirror sessions per `hostname:proxy`; enables the HTTP fast path before launching a browser and reuses cached clearance for repeated `/v1` GET requests. Same as `--enable-cache`. |
+| `CF_CACHE_ENABLED` | `true` | Cache clearance cookies (memory + `cf_cookie_cache.json`), bounded HTML/body responses, and mirror sessions per `hostname:proxy`; enables the HTTP fast path before launching a browser and reuses cached clearance for repeated `/v1` GET requests. Set `false` to disable. Same as `--enable-cache`. |
 | `CF_COOKIE_TTL_MINUTES` | `29` | Lifetime of cached clearance cookies. Keep under ~30 minutes; Cloudflare clearance is short-lived. |
 
 The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
@@ -103,6 +103,6 @@ Each request uses its own disposable browser context, so a different proxy can b
 ```bash
 export CF_COOKIE_TTL_MINUTES=20
 export CF_IP_CHECK_ENABLED=true
-export CF_CACHE_ENABLED=true
+export CF_CACHE_ENABLED=false
 ./goandbypasscloudflare --browsers 8
 ```

@@ -189,7 +189,7 @@ CLI flags:
 | `--port` | `$PORT` / `8000` | Listen port |
 | `--browsers` | `$CF_BROWSERS` / `3` | Reused browsers in the pool |
 | `--headless` | `$CF_HEADLESS` / `false` | Run browsers without a window |
-| `--enable-cache` | `$CF_CACHE_ENABLED` / `false` | Cookie, response and mirror-session cache plus HTTP fast path |
+| `--enable-cache` | `$CF_CACHE_ENABLED` / `true` | Cookie, response and mirror-session cache plus HTTP fast path; set `--enable-cache=false` or `CF_CACHE_ENABLED=false` to disable |
 | `--auth-token` | `$CF_AUTH_TOKEN` | Require `x-auth-token` on every request except `/health` |
 | `--log-level` | `$CF_LOG_LEVEL` / `info` | `debug`, `info`, `warn` or `error` |
 | `--workers` | `1` | Accepted for multi-worker deployment templates |

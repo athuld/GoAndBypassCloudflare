@@ -49,7 +49,7 @@ type Config struct {
 // DefaultConfig reads CF_* environment variables and applies defaults.
 func DefaultConfig() Config {
 	return Config{
-		CacheEnabled:     envBool("CF_CACHE_ENABLED", false),
+		CacheEnabled:     envBool("CF_CACHE_ENABLED", true),
 		CacheFile:        DEFAULT_CACHE_FILE,
 		CookieTTL:        time.Duration(envFloat("CF_COOKIE_TTL_MINUTES", 29) * float64(time.Minute)),
 		IPCheckEnabled:   envBool("CF_IP_CHECK_ENABLED", false),

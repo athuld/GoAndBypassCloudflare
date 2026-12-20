@@ -9,6 +9,7 @@ services:
     environment:
       - WORKERS=3
       # - CF_AUTH_TOKEN=change-me  # require x-auth-token on every request
+      - CF_CACHE_ENABLED=${CF_CACHE_ENABLED:-true}  # set false to disable caching
       - CF_BROWSERS=3  # each headless Camoufox takes ~350-500 MB; raise the memory limit with this
     deploy:
       resources:

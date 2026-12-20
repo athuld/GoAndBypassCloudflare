@@ -57,6 +57,7 @@ WORKDIR /app
 RUN chown -R app:app /app
 ENV CF_HEADLESS=true \
     CF_BROWSERS=3 \
+    CF_CACHE_ENABLED=true \
     PORT=8000
 USER app
 EXPOSE 8000

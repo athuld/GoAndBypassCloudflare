@@ -10,6 +10,7 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	t.Setenv("PORT", "9123")
 	t.Setenv("CF_BROWSERS", "5")
 	t.Setenv("CF_LOG_LEVEL", "")
+	t.Setenv("CF_CACHE_ENABLED", "")
 	cfg, err := parseFlags(nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -17,8 +18,36 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if cfg.host != "0.0.0.0" || cfg.port != 9123 || cfg.workers != 1 || cfg.logLevel != "info" || cfg.browsers != 5 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if cfg.headless || cfg.enableCache || cfg.authToken != "" {
+	if cfg.headless || !cfg.enableCache || cfg.authToken != "" {
 		t.Fatalf("unexpected default toggles: %+v", cfg)
+	}
+}
+
+func TestParseFlagsCacheCanBeDisabled(t *testing.T) {
+	t.Setenv("CF_CACHE_ENABLED", "false")
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.enableCache {
+		t.Fatal("CF_CACHE_ENABLED=false should disable cache")
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_CACHE_ENABLED") != "false" {
+		t.Fatalf("cache disable env not applied: %q", os.Getenv("CF_CACHE_ENABLED"))
+	}
+
+	t.Setenv("CF_CACHE_ENABLED", "true")
+	cfg, err = parseFlags([]string{"--enable-cache=false"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.enableCache {
+		t.Fatal("--enable-cache=false should disable cache")
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_CACHE_ENABLED") != "false" {
+		t.Fatalf("flag cache disable not applied: %q", os.Getenv("CF_CACHE_ENABLED"))
 	}
 }
 

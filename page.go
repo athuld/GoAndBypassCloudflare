@@ -372,6 +372,7 @@ func (p *Page) Navigate(ctx context.Context, rawURL string, timeout time.Duratio
 	var res struct {
 		ErrorText string `json:"errorText"`
 		LoaderID  string `json:"loaderId"`
+		FrameID   string `json:"frameId"`
 	}
 	if err := p.call(navCtx, "Page.navigate", map[string]any{"url": rawURL}, &res); err != nil {
 		return err
@@ -379,25 +380,56 @@ func (p *Page) Navigate(ctx context.Context, rawURL string, timeout time.Duratio
 	if res.ErrorText != "" {
 		return fmt.Errorf("navigation failed: %s", res.ErrorText)
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "data:") {
+		// Inline data documents can finish without a matching network loader ID
+		// or lifecycle load event (for example the auto-submitting POST form).
+		return nil
+	}
 	if p.browser.kind == browserKindCamoufox && res.LoaderID != "" {
 		// Camoufox can emit the initial about:blank load after this
-		// subscription. Wait for the lifecycle load of this navigation instead.
+		// subscription. Wait for a load/DOMContentLoaded event for this
+		// navigation, but do not block on slow subresources forever: after a
+		// short grace period the caller (challenge solver) can inspect the DOM.
+		grace := time.NewTimer(5 * time.Second)
+		defer grace.Stop()
 		for {
 			select {
 			case raw := <-lifecycle.ch:
 				var ev struct {
 					Name     string `json:"name"`
 					LoaderID string `json:"loaderId"`
+					FrameID  string `json:"frameId"`
 				}
-				if json.Unmarshal(raw, &ev) == nil && ev.Name == "load" && ev.LoaderID == res.LoaderID {
+				if json.Unmarshal(raw, &ev) != nil {
+					continue
+				}
+				if ev.LoaderID == res.LoaderID && (ev.Name == "load" || ev.Name == "DOMContentLoaded") {
 					return nil
 				}
+				if ev.Name == "load" && res.FrameID != "" && ev.FrameID == res.FrameID {
+					return nil
+				}
+			case <-grace.C:
+				return nil
 			case <-lifecycle.done:
 				return errors.New("CDP connection closed during navigation")
 			case <-navCtx.Done():
 				return fmt.Errorf("navigation timed out after %s", timeout)
 			}
 		}
+	}
+	if p.browser.kind == browserKindCamoufox {
+		grace := time.NewTimer(5 * time.Second)
+		defer grace.Stop()
+		select {
+		case <-load.ch:
+		case <-grace.C:
+		case <-load.done:
+			return errors.New("CDP connection closed during navigation")
+		case <-navCtx.Done():
+			return fmt.Errorf("navigation timed out after %s", timeout)
+		}
+		return nil
 	}
 	select {
 	case <-load.ch:

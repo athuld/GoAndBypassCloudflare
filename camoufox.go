@@ -509,9 +509,10 @@ func (c *camoufoxBridge) callMainWorldInContext(session, executionContextID, exp
 		"functionDeclaration": "(utilityScript, ...args) => utilityScript.evaluate(...args)",
 		"args": []map[string]any{
 			{"value": nil},
-			{"value": true},
+			{"value": false},
 			{"value": true},
 			{"value": "mw:" + expression},
+			{"value": 0},
 		},
 		"returnByValue": true,
 	}

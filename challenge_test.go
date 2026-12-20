@@ -1,6 +1,9 @@
 package goandbypasscloudflare
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestChallengeDocumentDetection(t *testing.T) {
 	if isChallengeDocument("Worldwide Overview | Cloudflare Radar", "<html><body>Cloudflare Radar status: operational. Turnstile widget docs.</body></html>") {
@@ -21,6 +24,10 @@ func TestChallengeDocumentDetection(t *testing.T) {
 		{"Login", "<html><body>Please complete the captcha to continue</body></html>", true},
 		{"Example Domain", "<html><body>Example content</body></html>", false},
 		{"nowsecure.nl", "<html><div id=\"cf-chl-widget-demo\"><input name=\"cf-turnstile-response\"></div></html>", false},
+		{"Article", "<html><body>" + strings.Repeat("content ", 500) + "<script>window.__CF$cv$params={r:'x'}</script></body></html>", false},
+		{"Article", "<html><body>" + strings.Repeat("content ", 500) + "cf_chl_opt docs</body></html>", false},
+		{"Article", "<html><template><script>window._cf_chl_opt = {}</script></template><body>" + strings.Repeat("content ", 500) + "</body></html>", false},
+		{"Stub", "<html><head><script src=\"/cdn-cgi/challenge-platform/h/b/jsd/main.js\"></script></head><body></body></html>", true},
 	}
 	for _, tc := range cases {
 		if got := isChallengeDocument(tc.title, tc.html); got != tc.want {

@@ -4,33 +4,84 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
 
-var blockMarkers = []string{"you have been blocked", "sorry, you have been blocked", "error 1020", "access denied"}
+var blockMarkers = []string{"sorry, you have been blocked", "you have been blocked", "error 1020"}
 
 var challengeMarkers = []string{
-	"just a moment",
 	"please complete the captcha",
-	"checking your browser",
 	"enable javascript and cookies to continue",
-	"_cf_chl_opt",
-	"cf_chl_",
+	"checking your browser",
+	"verify you are human",
+}
+
+var (
+	cfChallengeTitleRe     = regexp.MustCompile(`(?i)^(?:just a moment|please wait|checking your browser(?: before accessing .*)?|attention required|verify you are human)[.!…]*(?:\s*[|-]\s*cloudflare)?$`)
+	cfInactiveHTMLRe       = regexp.MustCompile(`(?is)<(?:template|noscript|textarea|style)\b[^>]*>.*?</(?:template|noscript|textarea|style)>|<!--.*?-->`)
+	cfScriptRe             = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
+	cfScriptSrcRe          = regexp.MustCompile(`(?i)\bsrc\s*=\s*["'][^"']*orchestrate/chl_page[^"']*["']`)
+	cfChlOptAssignRe       = regexp.MustCompile(`(?i)(?:^|[;{}\s])(?:window\.)?_cf_chl_opt\s*=\s*\{`)
+	cfActiveIDRe           = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form|cf-error-details)["']`)
+	cfAnyMarkerRe          = regexp.MustCompile(`(?i)_cf_chl_opt|orchestrate/chl_page|just a moment|please wait|checking your browser|attention required|verify you are human|(?:cf-)?challenge-running|turnstile-wrapper|challenge-form|cf-error-details|__CF\$cv\$params|/cdn-cgi/challenge-platform/`)
+	cfScriptBodyRe         = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script>`)
+	cfChallengePlatformRe  = regexp.MustCompile(`(?i)/cdn-cgi/challenge-platform/[^"']*orchestrate/chl_page`)
+	cfPassiveChallengeJSRe = regexp.MustCompile(`(?i)\bsrc\s*=\s*["'][^"']*/cdn-cgi/challenge-platform/[^"']*jsd/main\.js[^"']*["']`)
+)
+
+func activeChallengeHTML(html string) string {
+	return cfInactiveHTMLRe.ReplaceAllString(html, "")
+}
+
+func hasCloudflareChallengeScript(html string) bool {
+	for _, script := range cfScriptRe.FindAllString(html, -1) {
+		attrs := script
+		if end := strings.IndexByte(attrs, '>'); end >= 0 {
+			attrs = attrs[:end+1]
+		}
+		if cfScriptSrcRe.MatchString(attrs) {
+			return true
+		}
+		if m := cfScriptBodyRe.FindStringSubmatch(script); len(m) == 2 && cfChlOptAssignRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func isChallengeDocument(title, html string) bool {
-	if strings.Contains(strings.ToLower(title), "just a moment") {
+	if cfChallengeTitleRe.MatchString(strings.TrimSpace(title)) {
 		return true
 	}
-	lowered := strings.ToLower(html)
+	lowerTitle := strings.ToLower(strings.TrimSpace(title))
+	if strings.HasPrefix(lowerTitle, "access denied") {
+		return true
+	}
+	body := activeChallengeHTML(html)
+	lowered := strings.ToLower(body)
+	for _, marker := range blockMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
 	for _, marker := range challengeMarkers {
 		if strings.Contains(lowered, marker) {
 			return true
 		}
 	}
-	for _, marker := range blockMarkers {
-		if strings.Contains(lowered, marker) {
+	if !cfAnyMarkerRe.MatchString(body) {
+		return false
+	}
+	if hasCloudflareChallengeScript(body) || cfActiveIDRe.MatchString(body) {
+		return true
+	}
+	// Passive bot-management telemetry includes __CF$cv$params and challenge
+	// platform scripts on fully rendered pages. Only treat them as a challenge
+	// on a near-empty page (a lean challenge stub).
+	if len(body) < 3000 {
+		if strings.Contains(body, "__CF$cv$params") || cfPassiveChallengeJSRe.MatchString(body) {
 			return true
 		}
 	}
@@ -50,26 +101,11 @@ func IsBypassed(ctx context.Context, p *Page) bool {
 	if err != nil {
 		return false
 	}
-	lowerTitle := strings.ToLower(title)
-	if strings.Contains(lowerTitle, "just a moment") || strings.Contains(lowerTitle, "attention required") {
-		return false
-	}
 	html, err := p.HTML(ctx)
 	if err != nil {
 		return false
 	}
-	lowered := strings.ToLower(html)
-	if strings.Contains(lowered, "please complete the captcha") ||
-		strings.Contains(lowered, "enable javascript and cookies to continue") ||
-		strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_") {
-		return false
-	}
-	for _, marker := range blockMarkers {
-		if strings.Contains(lowered, marker) {
-			return false
-		}
-	}
-	return true
+	return !isChallengeDocument(title, html)
 }
 
 func hasClearanceCookie(p *Page, rawURL string) bool {
@@ -102,8 +138,8 @@ func waitForClearanceCookie(ctx context.Context, p *Page, rawURL string, max tim
 }
 
 func challengeArtifacts(html string) bool {
-	lowered := strings.ToLower(html)
-	return strings.Contains(lowered, "/cdn-cgi/challenge-platform") || strings.Contains(lowered, "_cf_chl_opt") || strings.Contains(lowered, "cf_chl_")
+	body := activeChallengeHTML(html)
+	return hasCloudflareChallengeScript(body) || cfChallengePlatformRe.MatchString(body)
 }
 
 func navigateWithRetry(ctx context.Context, p *Page, rawURL string, logf func(string, ...any)) bool {
@@ -181,8 +217,21 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 	title, _ := p.Title(ctx)
 	html, err := p.HTML(ctx)
 	if err != nil {
-		logf("Could not read page content: %s", safeErrorForLog(err))
-		return ChallengeResult{Success: IsBypassed(ctx, p), CFDetected: cfDetected, Status: status}
+		// The document can be briefly unreadable while a JS redirect or
+		// challenge commit is in progress. Poll briefly before giving up.
+		retryUntil := time.Now().Add(2 * time.Second)
+		for err != nil && time.Now().Before(retryUntil) && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+			}
+			title, _ = p.Title(ctx)
+			html, err = p.HTML(ctx)
+		}
+		if err != nil {
+			logf("Could not read page content: %s", safeErrorForLog(err))
+			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
+		}
 	}
 	if !isChallengeDocument(title, html) {
 		if challengeArtifacts(html) {

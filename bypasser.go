@@ -186,10 +186,10 @@ func (b *CFBypasser) resolveProxy(ctx context.Context, proxy string) (string, bo
 			b.log(ctx, slog.LevelError, "proxy relay start failed", "proxy", RedactProxy(proxy), "error", safeErrorForLog(err))
 			return "", false, err
 		}
-		b.log(ctx, slog.LevelInfo, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", true, "relay_addr", relayURL)
+		b.log(ctx, slog.LevelDebug, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", true, "relay_addr", relayURL)
 		return relayURL, true, nil
 	}
-	b.log(ctx, slog.LevelInfo, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", false)
+	b.log(ctx, slog.LevelDebug, "proxy configured", "scheme", u.Scheme, "host", u.Hostname(), "port", u.Port(), "relayed", false)
 	return proxy, false, nil
 }
 
@@ -298,7 +298,7 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 	if lb := lease.Browser(); lb != nil {
 		pid = lb.PID()
 	}
-	b.log(ctx, slog.LevelInfo, "browser acquired", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds(), "restored_cookies", len(cachedCookies))
+	b.log(ctx, slog.LevelDebug, "browser acquired", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds(), "restored_cookies", len(cachedCookies))
 	if b.cfg.JobTimeout <= 0 {
 		b.cfg.JobTimeout = 120 * time.Second
 	}
@@ -339,7 +339,7 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 	if res.data != nil {
 		attrs = append(attrs, "status_code", res.data.StatusCode, "cookies_count", len(res.data.Cookies), "bytes", len(res.data.Body)+len(res.data.HTML))
 	}
-	b.log(ctx, slog.LevelInfo, "browser job completed", attrs...)
+	b.log(ctx, slog.LevelDebug, "browser job completed", attrs...)
 	return res.data, res.cfDetected, nil
 }
 
@@ -366,14 +366,14 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 		target = originOf(rawURL)
 	}
 	logf := func(format string, args ...any) {
-		b.log(ctx, slog.LevelInfo, fmt.Sprintf(format, args...), "stage", "challenge")
+		b.log(ctx, slog.LevelDebug, fmt.Sprintf(format, args...), "stage", "challenge")
 	}
 	result := Solve(ctx, p, b.cfg, target, logf)
 	if !result.Success {
 		b.log(ctx, slog.LevelWarn, "challenge not solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 		return nil, result.CFDetected, nil
 	}
-	b.log(ctx, slog.LevelInfo, "challenge solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
+	b.log(ctx, slog.LevelDebug, "challenge solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 	data := &BrowserData{StatusCode: result.Status}
 	switch mode {
 	case "html":
@@ -396,13 +396,13 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 		if strings.HasPrefix(strings.ToLower(ct), "text/html") {
 			fileStart := time.Now()
 			if fileURL := FindFileURL(ctx, p, b.cfg, rawURL, logf, 6*time.Second, 25*time.Second); fileURL != "" {
-				b.log(ctx, slog.LevelInfo, "file redirect detected", "url", sanitizeURLForLog(rawURL), "file_url", sanitizeURLForLog(fileURL), "duration_ms", time.Since(fileStart).Milliseconds())
+				b.log(ctx, slog.LevelDebug, "file redirect detected", "url", sanitizeURLForLog(rawURL), "file_url", sanitizeURLForLog(fileURL), "duration_ms", time.Since(fileStart).Milliseconds())
 				dl, err := b.download(ctx, fileURL, mustGetCookies(session, rawURL), mustGetUA(ctx, session, p), proxyServer, rawURL)
 				if err != nil {
 					return nil, result.CFDetected, err
 				}
 				data.StatusCode, data.ContentType, data.URL, data.Body = dl.StatusCode, dl.ContentType, dl.URL, dl.Body
-				b.log(ctx, slog.LevelInfo, "file downloaded", "file_url", sanitizeURLForLog(fileURL), "status_code", dl.StatusCode, "content_type", dl.ContentType, "bytes", len(dl.Body))
+				b.log(ctx, slog.LevelDebug, "file downloaded", "file_url", sanitizeURLForLog(fileURL), "status_code", dl.StatusCode, "content_type", dl.ContentType, "bytes", len(dl.Body))
 			}
 		}
 	}
@@ -485,7 +485,7 @@ func decodeBody(body []byte, encoding string) []byte {
 
 func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[string]string, userAgent, proxyServer, referer string) (*downloadResult, error) {
 	start := time.Now()
-	b.log(ctx, slog.LevelInfo, "downloading redirected file", "url", sanitizeURLForLog(rawURL))
+	b.log(ctx, slog.LevelDebug, "downloading redirected file", "url", sanitizeURLForLog(rawURL))
 	sess, err := newHTTPClientWithPreset(proxyServer, b.cfg.DownloadTimeout, false, tlsPresetForConfig(b.cfg))
 	if err != nil {
 		return nil, err
@@ -543,7 +543,7 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 	b.log(ctx, slog.LevelDebug, "cookie lookup started", "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "cache_enabled", b.cfg.CacheEnabled, "cache_key", key)
 	if !bypassCache {
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
-			b.log(ctx, slog.LevelInfo, "cookies served from cache", "cache_key", key, "cookies_count", len(cached.Cookies))
+			b.log(ctx, slog.LevelInfo, "cookies served from cache", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
 	}
@@ -565,11 +565,11 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 			}
 		}
 		if accept {
-			b.log(ctx, slog.LevelInfo, "cookies served from cache after wait", "cache_key", key, "cookies_count", len(cached.Cookies))
+			b.log(ctx, slog.LevelInfo, "cookies served from cache after wait", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
 	}
-	b.log(ctx, slog.LevelInfo, "generating fresh cookies", "cache_key", key, "url", sanitizeURLForLog(rawURL))
+	b.log(ctx, slog.LevelDebug, "generating fresh cookies", "cache_key", key, "url", sanitizeURLForLog(rawURL))
 	return b.runInBrowser(ctx, rawURL, proxy, key, false, "cookies")
 }
 
@@ -596,7 +596,7 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 		total = timeout + 15*time.Second
 	}
 	start := time.Now()
-	b.log(ctx, slog.LevelInfo, "turnstile job starting", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy), "timeout", timeout.String())
+	b.log(ctx, slog.LevelDebug, "turnstile job starting", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy), "timeout", timeout.String())
 	proxyServer, relayed, err := b.resolveProxy(ctx, req.Proxy)
 	if err != nil {
 		b.log(ctx, slog.LevelError, "turnstile proxy setup failed", "url", sanitizeURLForLog(req.URL), "error", safeErrorForLog(err))
@@ -628,7 +628,7 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 	if lb := lease.Browser(); lb != nil {
 		pid = lb.PID()
 	}
-	b.log(ctx, slog.LevelInfo, "turnstile browser acquired", "url", sanitizeURLForLog(req.URL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds())
+	b.log(ctx, slog.LevelDebug, "turnstile browser acquired", "url", sanitizeURLForLog(req.URL), "pid", pid, "wait_ms", time.Since(acquireStart).Milliseconds())
 	jobCtx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
 	type tsRes struct {
@@ -677,7 +677,7 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 		return nil, nil
 	}
 	if out.tok != nil {
-		b.log(ctx, slog.LevelInfo, "turnstile job completed", "url", sanitizeURLForLog(req.URL), "pid", pid, "elapsed_time_s", out.tok.ElapsedTime, "cookies_count", len(out.tok.Cookies))
+		b.log(ctx, slog.LevelDebug, "turnstile job completed", "url", sanitizeURLForLog(req.URL), "pid", pid, "elapsed_time_s", out.tok.ElapsedTime, "cookies_count", len(out.tok.Cookies))
 	} else {
 		b.log(ctx, slog.LevelWarn, "turnstile job returned no token", "url", sanitizeURLForLog(req.URL), "pid", pid, "duration_ms", time.Since(start).Milliseconds())
 	}
@@ -703,7 +703,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 			cachedCookies = cached.Cookies
 			cachedUA = cached.UserAgent
-			b.log(ctx, slog.LevelInfo, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
+			b.log(ctx, slog.LevelDebug, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
 		}
 	}
 	if restore && (mode == "html" || mode == "fetch") {
@@ -716,7 +716,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 					b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, nil)
 				}
 			}
-			b.log(ctx, slog.LevelInfo, "response completed via http fast path", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode, "bytes", len(data.HTML)+len(data.Body), "cookies_count", len(data.Cookies))
+			b.log(ctx, slog.LevelDebug, "response completed via http fast path", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode, "bytes", len(data.HTML)+len(data.Body), "cookies_count", len(data.Cookies))
 			return data, nil
 		}
 	}
@@ -750,7 +750,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		if b.responses != nil && (mode == "html" || mode == "fetch") {
 			b.responses.Set(respKey, data, b.cfg.CookieTTL)
 		}
-		b.log(ctx, slog.LevelInfo, "cookies cached", "cache_key", key, "cookies_count", len(data.Cookies), "ttl", b.cfg.CookieTTL.String(), "ip_checked", b.cfg.IPCheckEnabled)
+		b.log(ctx, slog.LevelDebug, "cookies cached", "cache_key", key, "cookies_count", len(data.Cookies), "ttl", b.cfg.CookieTTL.String(), "ip_checked", b.cfg.IPCheckEnabled)
 	}
 	return data, nil
 }

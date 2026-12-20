@@ -56,9 +56,11 @@ These environment variables apply to FlareSolverr `POST /v1` requests that do no
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn` or `error`. Same as `--log-level`. Debug adds request start, cache lookup, browser context and mirror attempt logs. |
+| `CF_LOG_LEVEL` | `info` | Log verbosity: `debug`, `info`, `warn` or `error`. Same as `--log-level`. Debug adds request start, cache lookup, browser lifecycle, challenge, Turnstile and mirror detail. |
+| `CF_LOG_COLOR` | `true` | ANSI color tags: `[ERROR]` red, `[WARN]` yellow, `[CACHE HIT]` cyan, `[REQUEST]` green, `[INFO]` blue, `[DEBUG]` gray. Set `false` (or set `NO_COLOR=1`) to disable colors; readable tags remain. |
+| `CF_LOG_TRACE_ID` | `false` | Append `trace_id=<id>` to log lines for request correlation. The ID is always returned in the `X-Request-ID` header and passed to a custom `Config.Logger`. |
 
-Logs are structured key=value lines on stderr with a `trace_id` on every request-scoped entry and completion logs for each request (method, path, redacted query, status, duration). Proxy credentials, auth tokens and sensitive query parameters are redacted.
+Default logs are minimal human-readable lines on stderr, one per event (for example `[REQUEST] POST /v1 (cmd=request.get, url=https://example.com/) -> 200 in 12ms` or `[CACHE HIT] cookies served from cache: https://example.com/ (3 cookies)`). Request lines include the requested URL/target host where applicable and `cmd` for FlareSolverr `/v1` requests; response, cookie and FlareSolverr fast-path cache hits are tagged `[CACHE HIT]`. They omit timestamps, levels and `trace_id` unless `CF_LOG_TRACE_ID=true`; successful `/health` checks are skipped. Each line is prefixed with a color-coded tag so errors, cache hits and normal requests stand out. Proxy credentials, auth tokens and sensitive query parameters are redacted.
 
 ## Browser (Camoufox default; Chromium optional)
 

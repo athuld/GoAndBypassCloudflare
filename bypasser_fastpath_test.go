@@ -1,11 +1,14 @@
 package goandbypasscloudflare
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,6 +82,8 @@ func TestFlareRequestFastPathUsesCachedClearance(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.CacheEnabled = true
 	cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+	var logBuf bytes.Buffer
+	cfg.Logger = NewLogger(&logBuf, slog.LevelInfo)
 	b, err := NewCFBypasser(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +113,10 @@ func TestFlareRequestFastPathUsesCachedClearance(t *testing.T) {
 	if hits.Load() != 2 { // first request follows one redirect; second request uses the response cache
 		t.Fatalf("expected one fresh fast-path fetch with redirect, got %d upstream hits", hits.Load())
 	}
+	if !strings.Contains(logBuf.String(), "[CACHE HIT]") || !strings.Contains(logBuf.String(), "flare request served from response cache") {
+		t.Fatalf("response cache hit not logged as CACHE HIT:\n%s", logBuf.String())
+	}
+	logBuf.Reset()
 	b.responses.Clear()
 	res, err := b.FlareRequest(ctx, FlareRequestOptions{URL: target, Method: "GET", MaxTimeout: 5 * time.Second})
 	if err != nil || res == nil || res.URL != srv.URL+"/final" {
@@ -115,6 +124,49 @@ func TestFlareRequestFastPathUsesCachedClearance(t *testing.T) {
 	}
 	if hits.Load() != 4 {
 		t.Fatalf("expected a fresh fast-path fetch after cache clear, got %d upstream hits", hits.Load())
+	}
+	if !strings.Contains(logBuf.String(), "[CACHE HIT]") || !strings.Contains(logBuf.String(), "flare request served from cache") || !strings.Contains(logBuf.String(), "cookies") {
+		t.Fatalf("cached-cookie fast path hit not logged as CACHE HIT:\n%s", logBuf.String())
+	}
+}
+
+func TestFlareSessionFastPathHitLogsCacheHit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "cf_clearance=session-token" {
+			http.Error(w, "missing session cookie", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<html><head><title>Session Page</title></head><body>ok</body></html>")
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+	var logBuf bytes.Buffer
+	cfg.Logger = NewLogger(&logBuf, slog.LevelInfo)
+	b, err := NewCFBypasser(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = b.FlareRequest(ctx, FlareRequestOptions{
+		URL:              srv.URL,
+		Method:           "GET",
+		MaxTimeout:       5 * time.Second,
+		Session:          true,
+		SessionUserAgent: "Cached UA",
+		SessionCookies:   []CookieInfo{{Name: "cf_clearance", Value: "session-token", Domain: "127.0.0.1", Path: "/"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := logBuf.String()
+	if !strings.Contains(out, "[CACHE HIT]") || !strings.Contains(out, "flare session request served from cache") {
+		t.Fatalf("session cache hit not logged as CACHE HIT:\n%s", out)
 	}
 }
 

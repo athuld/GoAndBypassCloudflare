@@ -150,6 +150,27 @@ func (s *Server) log(ctx context.Context, level slog.Level, msg string, args ...
 	traced(s.logger, ctx).Log(ctx, level, msg, args...)
 }
 
+const requestLogMetaKey = "request_log_meta"
+
+type requestLogMeta struct {
+	cmd string
+	url string
+}
+
+func setRequestLogMeta(c *fiber.Ctx, cmd, rawURL string) {
+	if c == nil {
+		return
+	}
+	meta, _ := c.Locals(requestLogMetaKey).(requestLogMeta)
+	if cmd != "" {
+		meta.cmd = cmd
+	}
+	if rawURL != "" {
+		meta.url = sanitizeURLForLog(rawURL)
+	}
+	c.Locals(requestLogMetaKey, meta)
+}
+
 func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	start := time.Now()
 	traceID := normalizeTraceID(string(c.Request().Header.Peek("X-Request-ID")))
@@ -198,6 +219,14 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	if ua := string(c.Request().Header.UserAgent()); ua != "" {
 		attrs = append(attrs, "user_agent", truncateLogValue(ua, 256))
 	}
+	if meta, ok := c.Locals(requestLogMetaKey).(requestLogMeta); ok {
+		if meta.cmd != "" {
+			attrs = append(attrs, "cmd", meta.cmd)
+		}
+		if meta.url != "" {
+			attrs = append(attrs, "url", meta.url)
+		}
+	}
 	if err != nil {
 		attrs = append(attrs, "error", safeErrorForLog(err))
 	}
@@ -208,7 +237,9 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	case status >= 400:
 		level = slog.LevelWarn
 	}
-	s.log(ctx, level, "request completed", attrs...)
+	if !(path == "/health" && status < 400 && err == nil) {
+		s.log(ctx, level, "request completed", attrs...)
+	}
 	return err
 }
 
@@ -412,7 +443,7 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 	if cookies == nil {
 		cookies = map[string]string{}
 	}
-	s.log(ctx, slog.LevelInfo, "cookies generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "cookies_count", len(cookies), "duration_ms", time.Since(start).Milliseconds())
+	s.log(ctx, slog.LevelDebug, "cookies generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "cookies_count", len(cookies), "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{"cookies": cookies, "user_agent": data.UserAgent})
 }
 
@@ -437,7 +468,7 @@ func (s *Server) handleHTML(c *fiber.Ctx) error {
 		return detail(c, http.StatusInternalServerError, msgBypassFailed)
 	}
 	elapsed := time.Since(start).Milliseconds()
-	s.log(ctx, slog.LevelInfo, "html generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "bytes", len(data.HTML), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
+	s.log(ctx, slog.LevelDebug, "html generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "bytes", len(data.HTML), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
 	c.Set("Content-Type", "text/html; charset=utf-8")
 	c.Set("x-cf-bypasser-cookies", strconv.Itoa(len(data.Cookies)))
 	c.Set("x-cf-bypasser-user-agent", data.UserAgent)
@@ -479,7 +510,7 @@ func (s *Server) handleFetch(c *fiber.Ctx) error {
 		return detail(c, http.StatusInternalServerError, msgBypassFailed)
 	}
 	elapsed := time.Since(start).Milliseconds()
-	s.log(ctx, slog.LevelInfo, "fetch completed", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "content_type", data.ContentType, "bytes", len(data.Body), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
+	s.log(ctx, slog.LevelDebug, "fetch completed", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "content_type", data.ContentType, "bytes", len(data.Body), "cookies_count", len(data.Cookies), "duration_ms", elapsed)
 	status := data.StatusCode
 	if status == 0 {
 		status = http.StatusOK
@@ -498,7 +529,7 @@ func (s *Server) handleCacheClear(c *fiber.Ctx) error {
 	if s.mirror != nil {
 		s.mirror.Cleanup()
 	}
-	s.log(c.UserContext(), slog.LevelInfo, "cache cleared", "entries_removed", cleared, "duration_ms", time.Since(start).Milliseconds())
+	s.log(c.UserContext(), slog.LevelDebug, "cache cleared", "entries_removed", cleared, "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{
 		"status":  "success",
 		"message": fmt.Sprintf("Cache cleared successfully - %d entries removed", cleared),
@@ -507,7 +538,7 @@ func (s *Server) handleCacheClear(c *fiber.Ctx) error {
 
 func (s *Server) handleCacheStats(c *fiber.Ctx) error {
 	stats := s.bypasser.CacheStats()
-	s.log(c.UserContext(), slog.LevelInfo, "cache stats requested", "cached_entries", stats.CachedEntries, "total_hostnames", stats.TotalHostnames)
+	s.log(c.UserContext(), slog.LevelDebug, "cache stats requested", "cached_entries", stats.CachedEntries, "total_hostnames", stats.TotalHostnames)
 	return c.JSON(stats)
 }
 
@@ -516,7 +547,7 @@ func (s *Server) handleBrowsers(c *fiber.Ctx) error {
 		return s.mirrorFromRoute(c)
 	}
 	stats := s.bypasser.PoolStats()
-	s.log(c.UserContext(), slog.LevelInfo, "browser pool stats requested", "total", stats.Total, "available", stats.Available, "busy", stats.Busy, "restarting", stats.Restarting)
+	s.log(c.UserContext(), slog.LevelDebug, "browser pool stats requested", "total", stats.Total, "available", stats.Available, "busy", stats.Busy, "restarting", stats.Restarting)
 	return c.JSON(stats)
 }
 
@@ -634,7 +665,7 @@ func (s *Server) handleTurnstilePost(c *fiber.Ctx) error {
 func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
 	start := time.Now()
 	ctx := c.UserContext()
-	s.log(ctx, slog.LevelInfo, "turnstile solve started", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy))
+	s.log(ctx, slog.LevelDebug, "turnstile solve started", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy))
 	data, err := s.bypasser.GetTurnstileToken(ctx, req, 0)
 	if err != nil {
 		s.log(ctx, slog.LevelError, "turnstile solve failed", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
@@ -644,7 +675,7 @@ func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
 		s.log(ctx, slog.LevelWarn, "turnstile solve unsuccessful", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
 	}
-	s.log(ctx, slog.LevelInfo, "turnstile solved", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "elapsed_time_s", data.ElapsedTime, "duration_ms", time.Since(start).Milliseconds())
+	s.log(ctx, slog.LevelDebug, "turnstile solved", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "elapsed_time_s", data.ElapsedTime, "duration_ms", time.Since(start).Milliseconds())
 	return c.JSON(fiber.Map{
 		"token":        data.Token,
 		"user_agent":   data.UserAgent,
@@ -706,7 +737,7 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 	}
 	query := string(c.Request().URI().QueryString())
 	body := c.Body()
-	s.log(ctx, slog.LevelInfo, "mirror request received", "method", c.Method(), "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "query", sanitizeQuery(query), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "request_bytes", len(body))
+	s.log(ctx, slog.LevelDebug, "mirror request received", "method", c.Method(), "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "query", sanitizeQuery(query), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "request_bytes", len(body))
 	input := MirrorInput{
 		Method:      c.Method(),
 		Hostname:    hostname,
@@ -726,7 +757,7 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 		}
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
-	s.log(ctx, slog.LevelInfo, "mirror request completed", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "status_code", resp.StatusCode, "response_bytes", len(resp.Body), "bypass_cache", bypassCache, "duration_ms", time.Since(start).Milliseconds())
+	s.log(ctx, slog.LevelDebug, "mirror request completed", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "status_code", resp.StatusCode, "response_bytes", len(resp.Body), "bypass_cache", bypassCache, "duration_ms", time.Since(start).Milliseconds())
 	for key, values := range resp.Headers {
 		lower := strings.ToLower(key)
 		if lower == "content-length" {

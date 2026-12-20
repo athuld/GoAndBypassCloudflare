@@ -146,7 +146,7 @@ func run(args []string) int {
 	}
 	applyEnv(cfg)
 	appCfg := goandbypasscloudflare.DefaultConfig()
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cliLogLevel(cfg.logLevel)}))
+	logger := goandbypasscloudflare.NewLogger(os.Stderr, cliLogLevel(cfg.logLevel))
 	appCfg.Logger = logger
 	addr := net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
 	logger.Info("starting GoAndBypassCloudflare", "addr", addr, "browsers", cfg.browsers, "workers", cfg.workers, "log_level", cfg.logLevel)

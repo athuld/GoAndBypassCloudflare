@@ -342,7 +342,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 	}
 	start := time.Now()
 	proxyLabel := safeProxyForLog(input.Proxy)
-	m.log(ctx, slog.LevelInfo, "mirror job started", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "query", sanitizeQuery(input.QueryString), "proxy", proxyLabel, "bypass_cache", input.BypassCache, "max_retries", maxRetries)
+	m.log(ctx, slog.LevelDebug, "mirror job started", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "query", sanitizeQuery(input.QueryString), "proxy", proxyLabel, "bypass_cache", input.BypassCache, "max_retries", maxRetries)
 	reuse := m.bypasser.CacheEnabled()
 	var lastErr error
 	logFinalError := func() {
@@ -462,7 +462,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			continue
 		}
 		body = decodeBody(body, resp.Header.Get("Content-Encoding"))
-		m.log(ctx, slog.LevelInfo, "mirror job completed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "response_bytes", len(body), "attempt", attempt+1, "reuse_session", reuse, "duration_ms", time.Since(start).Milliseconds())
+		m.log(ctx, slog.LevelDebug, "mirror job completed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "response_bytes", len(body), "attempt", attempt+1, "reuse_session", reuse, "duration_ms", time.Since(start).Milliseconds())
 		_ = attemptStart
 		return &MirrorResponse{
 			StatusCode: resp.StatusCode,

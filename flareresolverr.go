@@ -350,6 +350,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 		return writeFlareError(c, start, "Request parameter 'cmd' is mandatory.")
 	}
 	cmd := *req.Cmd
+	setRequestLogMeta(c, cmd, req.URL)
 	switch cmd {
 	case "sessions.create":
 		proxy, err := flareProxyURL(req.Proxy)
@@ -752,7 +753,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		if !opts.ReturnOnlyCookies {
 			html = data.HTML
 		}
-		b.log(ctx, slog.LevelInfo, "flare session request completed via http fast path", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
+		b.log(ctx, slog.LevelInfo, "flare session request served from cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
 		return &FlareRequestResult{
 			URL:        data.URL,
 			StatusCode: 200,
@@ -836,7 +837,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 			ContentType: data.ContentType, UserAgent: data.UserAgent, Cookies: data.Cookies,
 		}, b.cfg.CookieTTL)
 	}
-	b.log(ctx, slog.LevelInfo, "flare request completed via http fast path", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
+	b.log(ctx, slog.LevelInfo, "flare request served from cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
 	return &FlareRequestResult{
 		URL:        data.URL,
 		StatusCode: 200,
@@ -984,7 +985,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 				HTML: pageHTML, URL: finalURL, StatusCode: 200, UserAgent: ua, Cookies: cookieMap,
 			}, b.cfg.CookieTTL)
 		}
-		b.log(jobCtx, slog.LevelInfo, "flare request cookies cached", "cache_key", cacheKey(opts.URL, opts.Proxy), "cookies_count", len(cookieMap), "all_cookies_count", len(allCookies))
+		b.log(jobCtx, slog.LevelDebug, "flare request cookies cached", "cache_key", cacheKey(opts.URL, opts.Proxy), "cookies_count", len(cookieMap), "all_cookies_count", len(allCookies))
 	}
 	poison = false
 	return &FlareRequestResult{

@@ -186,10 +186,11 @@ Every request receives a trace ID, echoed in the `X-Request-ID` response header.
 
 ```bash
 curl -H "X-Request-ID: order-42" "http://localhost:8000/cookies?url=https://example.com"
-grep 'order-42' server.log
 ```
 
-Structured key=value logs go to stderr and include `request started` / `request completed` events (method, path, redacted query, status, duration, response size), cache hits and stores, proxy/relay setup, browser acquire and job phases, challenge polling, Turnstile progress, mirror cookies, retries and mirror responses. Each line carries `trace_id`. Increase detail with `--log-level debug` or `CF_LOG_LEVEL=debug`. Proxy passwords, auth tokens, cookie values and sensitive query parameters such as `token`, `api_key`, `secret` and `password` are redacted.
+With `CF_LOG_TRACE_ID=true` on the server, log lines include `trace_id=order-42` for correlation.
+
+Default logs are minimal human-readable lines on stderr: one line per request completion, cache hit, warning, error or lifecycle event. They omit timestamps, levels and `trace_id`; successful `/health` checks are not logged. Each line starts with a color-coded tag: red `[ERROR]`, yellow `[WARN]`, cyan `[CACHE HIT]` for response, cookie and FlareSolverr fast-path cache hits, green `[REQUEST]` for normal request logs, blue `[INFO]` and gray `[DEBUG]`. Request lines include the requested URL/target host where applicable and `cmd` for FlareSolverr `/v1` requests (`POST /v1 (cmd=request.get, url=https://example.com/)`). Set `CF_LOG_COLOR=false` or `NO_COLOR=1` to disable colors; plain tags remain. Set `CF_LOG_TRACE_ID=true` to append `trace_id` from `X-Request-ID` to each line (custom `Config.Logger` handlers always receive structured `trace_id`). Increase detail with `--log-level debug` or `CF_LOG_LEVEL=debug` to include request start, cache lookup, browser lifecycle, challenge, Turnstile, proxy/relay, mirror cookies/retries and fast-path phases. Proxy passwords, auth tokens, cookie values and sensitive query parameters such as `token`, `api_key`, `secret` and `password` are redacted.
 
 ## Health check
 

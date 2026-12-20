@@ -325,7 +325,7 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 				case <-ctx.Done():
 				}
 			}()
-			p.logger.Info("restarting browser slot", "slot", slot.index, "attempt", attempt+1)
+			p.logger.Debug("restarting browser slot", "slot", slot.index, "attempt", attempt+1)
 			b, err := p.launcher(ctx)
 			cancel()
 			if err == nil {
@@ -348,7 +348,7 @@ func (p *BrowserPool) restart(slot *poolSlot) {
 					kind = b.Kind()
 					path = b.Path()
 				}
-				p.logger.Info("browser slot restarted", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path, "attempts", attempt+1)
+				p.logger.Debug("browser slot restarted", "slot", slot.index, "pid", pid, "browser_kind", kind, "browser_path", path, "attempts", attempt+1)
 				if sleeper, ok := slot.browser.(interface{ Suspend() }); ok {
 					sleeper.Suspend()
 				}

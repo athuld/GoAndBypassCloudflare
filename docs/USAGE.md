@@ -146,6 +146,30 @@ The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cl
 
 `/cache/*` paths are reserved and cannot be mirrored. Any endpoint that has `x-hostname` on a GET request mirrors instead of running its normal handler (including `/browsers` and `/turnstile`); POST `/turnstile` validates its JSON body first.
 
+## FlareSolverr API — `GET /` and `POST /v1`
+
+`GET /` returns the FlareSolverr index JSON. `POST /v1` accepts a JSON command body and returns the FlareSolverr v1 response shape (`status`, `message`, `session`, `sessions`, `startTimestamp`, `endTimestamp`, `version`, `solution`).
+
+```bash
+curl http://localhost:8000/
+
+curl -X POST http://localhost:8000/v1 \
+  -H "Content-Type: application/json" \
+  -d '{"cmd":"request.get","url":"https://protected-site.com","maxTimeout":60000,"returnOnlyCookies":false}'
+```
+
+Supported commands:
+
+- `sessions.create` — creates or returns a persistent session (`session` optional; `proxy` optional)
+- `sessions.list` — returns `sessions`
+- `sessions.destroy` — removes a session and its cookies
+- `request.get` — solves a GET request; supports `session`, `session_ttl_minutes`, `cookies`, `proxy`, `maxTimeout`, `returnOnlyCookies`, `returnScreenshot`, `disableMedia`, `waitInSeconds`
+- `request.post` — like `request.get` with `postData` form body
+
+Request fields follow FlareSolverr: `cmd`, `url`, `postData`, `cookies` (list of cookie dicts), `proxy` (`{"url":"...","username":"...","password":"..."}`), `session`, `session_ttl_minutes`, `maxTimeout` (milliseconds, default 60000), `returnOnlyCookies`, `returnScreenshot`, `disableMedia`, `waitInSeconds`, plus deprecated `headers`, `userAgent`, `download`, `returnRawHtml`. Session cookies persist across requests; `solution` contains `url`, `status` (always 200), `headers` (`{}` unless `returnOnlyCookies`), `response` HTML (or `null`), `cookies`, `userAgent`, `screenshot`, `turnstile_token`, with `message` set to `Challenge solved!` or `Challenge not detected!`. Errors return `500` with `status:"error"` and `message:"Error: ..."`; validation messages match FlareSolverr (`Request parameter 'cmd' is mandatory.`, etc.). `PROXY_URL`/`PROXY_USERNAME`/`PROXY_PASSWORD` supply a default proxy when a request has none.
+
+Both `/` and `/v1` mirror to a target host when `x-hostname` is present, matching the catch-all mirroring behavior.
+
 ## Cache and pool
 
 ```bash

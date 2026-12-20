@@ -503,7 +503,7 @@ func TestAuthOpenAPIDocsAndCORS(t *testing.T) {
 		t.Fatalf("unexpected openapi metadata")
 	}
 	paths := spec["paths"].(map[string]any)
-	for _, p := range []string{"/health", "/cookies", "/html", "/fetch", "/turnstile", "/cache/clear", "/cache/stats", "/browsers", "/{path}"} {
+	for _, p := range []string{"/", "/v1", "/health", "/cookies", "/html", "/fetch", "/turnstile", "/cache/clear", "/cache/stats", "/browsers", "/{path}"} {
 		if _, ok := paths[p]; !ok {
 			t.Fatalf("openapi missing path %s", p)
 		}

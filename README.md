@@ -143,10 +143,14 @@ tok, err := b.GetTurnstileToken(ctx, goandbypasscloudflare.TurnstileRequest{
 | `GET /html?url=&proxy=&bypassCookieCache=` | Rendered HTML after the challenge settles |
 | `GET /fetch?url=&proxy=&bypassCookieCache=` | Raw bytes with response status and content type |
 | `GET/POST /turnstile` | Solve a Turnstile widget and return a token |
+| `GET /` | FlareSolverr index: `{"msg":"FlareSolverr is ready!","version":...,"userAgent":...}` |
+| `POST /v1` | FlareSolverr v1 API: `sessions.create/list/destroy`, `request.get`, `request.post` |
 | `GET /health` | Public liveness probe: `{"status":"ok"}` |
 | `GET /browsers` | Browser pool status |
 | `GET /cache/stats`, `POST /cache/clear` | Cache inspection and clearing (cookies, HTML/body responses, mirror sessions) |
 | `ANY /{path}` with `x-hostname` | Mirror any request through the cleared browser session and browser-matched TLS fingerprint |
+
+The FlareSolverr v1 endpoint accepts sessions, `request.get`, `request.post`, proxies, cookies, `maxTimeout`, `returnOnlyCookies`, `returnScreenshot`, `disableMedia`, `waitInSeconds` and the other standard fields. The CloudflareBypassForScraping routes and response shapes above are preserved; `GET /`, `/v1` and the regular routes mirror when `x-hostname` is supplied.
 
 Full request/response details are in [docs/USAGE.md](docs/USAGE.md). Environment variables and defaults are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 

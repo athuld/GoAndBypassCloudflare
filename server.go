@@ -59,6 +59,7 @@ type Server struct {
 	ownsBypasser bool
 	logger       *slog.Logger
 	openapi      []byte
+	flares       *flareStore
 }
 
 // NewServer creates an HTTP server around the supplied backends.
@@ -68,6 +69,7 @@ func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server
 		bypasser: bypasser,
 		mirror:   mirror,
 		logger:   resolveLogger(cfg),
+		flares:   newFlareStore(),
 	}
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = ""
@@ -227,6 +229,8 @@ func (s *Server) buildApp() {
 	s.app.Use(s.traceMiddleware)
 	s.app.Use(s.middleware)
 	s.app.Get("/health", s.handleHealth)
+	s.app.Get("/", s.handleFlareIndex)
+	s.app.Post("/v1", s.handleFlareV1)
 	s.app.Get("/cookies", s.handleCookies)
 	s.app.Get("/html", s.handleHTML)
 	s.app.Get("/fetch", s.handleFetch)
@@ -342,19 +346,24 @@ type commonQuery struct {
 	bypassCache bool
 }
 
-func parseCommonQuery(c *fiber.Ctx) (commonQuery, bool) {
+func parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery, bool) {
 	q := commonQuery{url: c.Query("url"), proxy: c.Query("proxy")}
-	retries, ok := parseRetries(c.Query("retries"))
-	if !ok {
-		_ = validationError(c, []any{"query", "retries"}, "Input should be a valid integer between 1 and 10", "value_error")
-		return q, false
+	if checkRetries {
+		retries, ok := parseRetries(c.Query("retries"))
+		if !ok {
+			_ = validationError(c, []any{"query", "retries"}, "Input should be a valid integer between 1 and 10", "value_error")
+			return q, false
+		}
+		q.retries = retries
+	} else {
+		q.retries = 5
 	}
 	bypass, ok := parseBoolQuery(c.Query("bypassCookieCache"))
 	if !ok {
 		_ = validationError(c, []any{"query", "bypassCookieCache"}, "Input should be a valid boolean", "bool_parsing")
 		return q, false
 	}
-	q.retries, q.bypassCache = retries, bypass
+	q.bypassCache = bypass
 	if !hasHeader(c, "x-hostname") {
 		if q.url == "" {
 			_ = detail(c, http.StatusBadRequest, msgMissingURL)
@@ -377,7 +386,7 @@ func (s *Server) handleHealth(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleCookies(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c)
+	q, ok := parseCommonQuery(c, true)
 	if !ok {
 		return nil
 	}
@@ -405,7 +414,7 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleHTML(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c)
+	q, ok := parseCommonQuery(c, true)
 	if !ok {
 		return nil
 	}
@@ -447,7 +456,7 @@ func httpContentType(ct string) string {
 }
 
 func (s *Server) handleFetch(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c)
+	q, ok := parseCommonQuery(c, false)
 	if !ok {
 		return nil
 	}
@@ -810,6 +819,15 @@ func buildOpenAPI() []byte {
 	paths["/health"] = fiber.Map{"get": fiber.Map{
 		"summary": "Health check", "operationId": "health_health_get",
 		"responses": fiber.Map{"200": fiber.Map{"description": "Successful Response", "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}}},
+	}}
+	paths["/"] = fiber.Map{"get": fiber.Map{
+		"summary": "FlareSolverr index", "operationId": "index__get",
+		"responses": fiber.Map{"200": okJSON["200"], "400": errResp("400")["400"]},
+	}}
+	paths["/v1"] = fiber.Map{"post": fiber.Map{
+		"summary": "FlareSolverr v1 command endpoint", "operationId": "flaresolverr_v1_v1_post",
+		"requestBody": fiber.Map{"required": true, "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}},
+		"responses":   fiber.Map{"200": okJSON["200"], "500": errResp("500")["500"]},
 	}}
 	paths["/cookies"] = fiber.Map{"get": fiber.Map{
 		"summary": "Get cookies", "operationId": "get_cookies_cookies_get",

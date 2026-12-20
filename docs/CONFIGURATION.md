@@ -6,7 +6,7 @@ Every variable is optional and falls back to the default shown. `DefaultConfig()
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. |
+| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, `/`, `/v1`, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. |
 
 ## Caching (off by default)
 
@@ -18,6 +18,16 @@ With caching disabled nothing is read from or written to disk, every request sol
 | `CF_COOKIE_TTL_MINUTES` | `29` | Lifetime of cached clearance cookies. Keep under ~30 minutes; Cloudflare clearance is short-lived. |
 
 The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
+
+## FlareSolverr proxy defaults
+
+These environment variables apply to FlareSolverr `POST /v1` requests that do not include a `proxy` object (session proxies still take precedence).
+
+| Variable | Default | Description |
+|---|---|---|
+| `PROXY_URL` | unset | Default proxy URL (for example `http://host:port` or `socks5://host:port`). |
+| `PROXY_USERNAME` | unset | Optional username embedded into `PROXY_URL` when the payload has no proxy username. |
+| `PROXY_PASSWORD` | unset | Optional password embedded into `PROXY_URL` when the payload has no proxy password. |
 
 ## Proxy exit-IP check
 

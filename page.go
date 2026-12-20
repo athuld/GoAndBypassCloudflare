@@ -122,10 +122,26 @@ func (c *Context) SetCookies(cookies map[string]string, rawURL string) error {
 }
 
 type contextCookie struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-	Domain string `json:"domain"`
-	Path   string `json:"path"`
+	Name     string  `json:"name"`
+	Value    string  `json:"value"`
+	Domain   string  `json:"domain"`
+	Path     string  `json:"path"`
+	Secure   bool    `json:"secure,omitempty"`
+	HTTPOnly bool    `json:"httpOnly,omitempty"`
+	SameSite string  `json:"sameSite,omitempty"`
+	Expires  float64 `json:"expires,omitempty"`
+}
+
+// CookieInfo carries browser cookie metadata for FlareSolverr-compatible responses.
+type CookieInfo struct {
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+	Domain   string `json:"domain"`
+	Path     string `json:"path"`
+	Secure   bool   `json:"secure"`
+	HTTPOnly bool   `json:"httpOnly"`
+	SameSite string `json:"sameSite,omitempty"`
+	Expiry   int64  `json:"expiry,omitempty"`
 }
 
 func (c *Context) rawCookies() ([]contextCookie, error) {
@@ -744,4 +760,147 @@ func (p *Page) FetchInPage(ctx context.Context, rawURL string, maxBytes int64) (
 		ct = "application/octet-stream"
 	}
 	return res.Status, ct, res.URL, body, nil
+}
+
+func cookieMatchesTarget(c contextCookie, host, reqPath string) (bool, int) {
+	domain := strings.ToLower(c.Domain)
+	if domain == "" {
+		return false, 0
+	}
+	hostOnly := !strings.HasPrefix(domain, ".")
+	base := strings.TrimPrefix(domain, ".")
+	if hostOnly {
+		if host != base {
+			return false, 0
+		}
+	} else if host != base && !strings.HasSuffix(host, "."+base) {
+		return false, 0
+	}
+	cp := c.Path
+	if cp == "" {
+		cp = "/"
+	}
+	if cp != "/" && !strings.HasPrefix(reqPath, cp) {
+		return false, 0
+	}
+	score := len(base)*2 + len(cp)
+	if hostOnly {
+		score += 1000
+	}
+	return true, score
+}
+
+func cookieInfoFromContext(c contextCookie) CookieInfo {
+	var expiry int64
+	if c.Expires > 0 {
+		expiry = int64(c.Expires)
+	}
+	return CookieInfo{
+		Name: c.Name, Value: c.Value, Domain: c.Domain, Path: c.Path,
+		Secure: c.Secure, HTTPOnly: c.HTTPOnly, SameSite: c.SameSite, Expiry: expiry,
+	}
+}
+
+// CookieDetails returns browser cookies matching rawURL with full metadata.
+func (c *Context) CookieDetails(rawURL string) ([]CookieInfo, error) {
+	raw, err := c.rawCookies()
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return []CookieInfo{}, nil
+	}
+	host := strings.ToLower(u.Hostname())
+	reqPath := u.EscapedPath()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	best := map[string]int{}
+	chosen := map[string]contextCookie{}
+	for _, ck := range raw {
+		ok, score := cookieMatchesTarget(ck, host, reqPath)
+		if !ok {
+			continue
+		}
+		if cur, exists := best[ck.Name]; !exists || score > cur {
+			best[ck.Name] = score
+			chosen[ck.Name] = ck
+		}
+	}
+	out := make([]CookieInfo, 0, len(chosen))
+	for _, ck := range chosen {
+		out = append(out, cookieInfoFromContext(ck))
+	}
+	return out, nil
+}
+
+// AllCookieDetails returns every cookie currently stored in the context.
+func (c *Context) AllCookieDetails() ([]CookieInfo, error) {
+	raw, err := c.rawCookies()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CookieInfo, 0, len(raw))
+	for _, ck := range raw {
+		out = append(out, cookieInfoFromContext(ck))
+	}
+	return out, nil
+}
+
+// SetCookieDetails installs cookies with full browser metadata.
+func (c *Context) SetCookieDetails(rawURL string, cookies []CookieInfo) error {
+	if len(cookies) == 0 {
+		return nil
+	}
+	list := make([]map[string]any, 0, len(cookies))
+	for _, ck := range cookies {
+		if ck.Name == "" {
+			continue
+		}
+		item := map[string]any{"name": ck.Name, "value": ck.Value}
+		if ck.Domain != "" {
+			item["domain"] = ck.Domain
+			path := ck.Path
+			if path == "" {
+				path = "/"
+			}
+			item["path"] = path
+		} else {
+			item["url"] = rawURL
+		}
+		if ck.Secure {
+			item["secure"] = true
+		}
+		if ck.HTTPOnly {
+			item["httpOnly"] = true
+		}
+		if ck.SameSite != "" {
+			item["sameSite"] = ck.SameSite
+		}
+		if ck.Expiry > 0 {
+			item["expires"] = float64(ck.Expiry)
+		}
+		list = append(list, item)
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return c.browser.conn.CallCtx(ctx, "", "Storage.setCookies", map[string]any{
+		"cookies":          list,
+		"browserContextId": c.id,
+	}, nil)
+}
+
+// Screenshot captures a PNG screenshot of the current page as base64.
+func (p *Page) Screenshot(ctx context.Context) (string, error) {
+	var out struct {
+		Data string `json:"data"`
+	}
+	if err := p.call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"}, &out); err != nil {
+		return "", err
+	}
+	return out.Data, nil
 }

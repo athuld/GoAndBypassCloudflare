@@ -161,12 +161,20 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	cfDetected := false
-	status := 200
 	if !navigateWithRetry(ctx, p, rawURL, logf) {
-		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: 0}
+		return ChallengeResult{Success: false, CFDetected: false, Status: 0}
 	}
-	status = p.NavigationStatus(ctx)
+	return solveLoadedPage(ctx, p, cfg, rawURL, nil, logf)
+}
+
+// solveLoadedPage resolves a challenge on the currently loaded page. reload is used
+// when a stale clearance requires one fresh navigation; nil falls back to a GET.
+func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, reload func(context.Context) error, logf func(string, ...any)) ChallengeResult {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	cfDetected := false
+	status := p.NavigationStatus(ctx)
 	if status == 0 {
 		status = 200
 	}
@@ -201,8 +209,7 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 	if poll <= 0 {
 		poll = 250 * time.Millisecond
 	}
-	var nextClick time.Time
-	var clearanceAt time.Time
+	var nextClick, clearanceAt time.Time
 	recovered := false
 	grace := 5 * time.Second
 	if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
@@ -226,18 +233,22 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 			if clearanceAt.IsZero() {
 				clearanceAt = now
 			}
-			// Camoufox can receive cf_clearance while still sitting on the
-			// interstitial; one fresh navigation picks up the cleared page.
 			if !recovered && now.Sub(clearanceAt) >= 5*time.Second {
 				recovered = true
 				logf("Cloudflare clearance present but challenge remains; retrying navigation")
-				if err := p.Navigate(ctx, rawURL, 30*time.Second); err != nil {
-					logf("Recovery navigation failed: %s", safeErrorForLog(err))
+				var navErr error
+				if reload != nil {
+					navErr = reload(ctx)
+				} else {
+					navErr = p.Navigate(ctx, rawURL, 30*time.Second)
+				}
+				if navErr != nil {
+					logf("Recovery navigation failed for %s: %s", sanitizeURLForLog(rawURL), safeErrorForLog(navErr))
 				}
 				nextClick = time.Time{}
-				clearanceAt = time.Now()
-				if newDeadline := time.Now().Add(5 * time.Second); newDeadline.After(deadline) {
-					deadline = newDeadline
+				clearanceAt = now
+				if nd := now.Add(5 * time.Second); deadline.Before(nd) {
+					deadline = nd
 				}
 				continue
 			}
@@ -246,7 +257,7 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 		}
 		if !now.Before(nextClick) && p.ClickTurnstile(ctx) {
 			logf("Turnstile checkbox clicked")
-			nextClick = time.Now().Add(cfg.ClickCooldown)
+			nextClick = now.Add(cfg.ClickCooldown)
 		}
 		select {
 		case <-ctx.Done():
@@ -254,7 +265,7 @@ func Solve(ctx context.Context, p *Page, cfg Config, rawURL string, logf func(st
 		case <-time.After(poll):
 		}
 	}
-	logf("Failed to solve Cloudflare challenge")
+	logf("Failed to solve Cloudflare challenge for %s", sanitizeURLForLog(rawURL))
 	return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
 }
 

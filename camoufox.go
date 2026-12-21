@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/VulpineOS/foxbridge/pkg/backend"
@@ -638,7 +637,7 @@ func (c *camoufoxBridge) Stop() {
 		if c.proc != nil {
 			pid := c.proc.PID()
 			if pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = terminateProcess(pid)
 			}
 			_ = c.proc.Stop()
 		}
@@ -663,8 +662,7 @@ func (c *camoufoxBridge) Alive() bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return processAlive(pid)
 }
 
 func (c *camoufoxBridge) respond(conn *cdp.Connection, msg *cdp.Message, result any) {

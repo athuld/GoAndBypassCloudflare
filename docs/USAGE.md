@@ -10,6 +10,8 @@ GoAndBypassCloudflare provides an HTTP API for solving Cloudflare challenges, co
 docker run --rm -p 8191:8191 --shm-size=2g ghcr.io/athuld/goandbypasscloudflare:latest
 ```
 
+The published image targets `linux/amd64` and `linux/arm64`; Docker Desktop runs it on macOS and Windows as a Linux container.
+
 ### Docker Compose
 
 ```bash

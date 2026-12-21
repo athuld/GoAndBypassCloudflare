@@ -52,7 +52,7 @@ docker compose up -d
 curl http://localhost:8191/health
 ```
 
-Images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64` from version tags: `:latest`, `:3.0.0`, `:3.0`, `:3` and `:sha-<short-sha>`. The image bundles Camoufox and runs headless as a non-root user on port `8191` (`PORT`). To build from source instead:
+Images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64` from version tags: `:latest`, `:3.0.0`, `:3.0`, `:3` and `:sha-<short-sha>`. Docker Desktop on macOS and Windows runs these same Linux images. The image bundles Camoufox, keeps its Linux font groups and only the runtime libraries needed for headless browsing, and runs as a non-root user on port `8191` (`PORT`). To build from source instead:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build

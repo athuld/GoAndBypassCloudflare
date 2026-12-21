@@ -36,6 +36,11 @@ RUN set -eux; \
     chmod -R a+rX /opt/camoufox; \
     test -x /opt/camoufox/camoucat-bin -o -x /opt/camoufox/camoufox-bin -o -x /opt/camoufox/camoucat -o -x /opt/camoufox/camoufox
 
+# Keep only the font groups Linux reads and drop unused Iosevka faces.
+FROM camoufox AS camoufox-slim
+RUN rm -rf /opt/camoufox/fonts/M /opt/camoufox/fonts/MW /opt/camoufox/fonts/W \
+    && find /opt/camoufox/fonts -type f -iname '*iosevka*' -delete
+
 FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
@@ -47,14 +52,15 @@ RUN apt-get update \
         libcairo2 libcairo-gobject2 libgdk-pixbuf-2.0-0 libfontconfig1 libglib2.0-0 \
         libnspr4 libnss3 libpango-1.0-0 libpangocairo-1.0-0 \
         libxss1 libxtst6 libgbm1 libdrm2 libxkbcommon0 \
-        libgl1 libgl1-mesa-dri libglx-mesa0 libvulkan1 \
-        fonts-liberation xvfb ffmpeg \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 1000 app
-COPY --from=camoufox /opt/camoufox /opt/camoufox
+        fonts-liberation \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
+        /usr/share/doc /usr/share/man /usr/share/locale \
+    && useradd --create-home --uid 1000 app \
+    && install -d -o app -g app /app
+COPY --from=camoufox-slim /opt/camoufox /opt/camoufox
 COPY --from=builder /out/goandbypasscloudflare /usr/local/bin/goandbypasscloudflare
 WORKDIR /app
-RUN chown -R app:app /app
 ENV CF_HEADLESS=true \
     CF_BROWSERS=3 \
     CF_CACHE_ENABLED=true \

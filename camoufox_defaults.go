@@ -60,7 +60,7 @@ func ensureCamoufoxFontConfig(bin string) {
 	const relativeDir = `<dir prefix="cwd">fonts</dir>`
 	if strings.Contains(template, relativeDir) {
 		var dirs []string
-		for _, name := range []string{"L", "LM", "LMW", "LW", "M", "MW", "W"} {
+		for _, name := range []string{"L", "LM", "LMW", "LW"} {
 			path := filepath.Join(installDir, "fonts", name)
 			if info, err := os.Stat(path); err == nil && info.IsDir() {
 				dirs = append(dirs, "\t<dir>"+xmlEscape(path)+"</dir>")

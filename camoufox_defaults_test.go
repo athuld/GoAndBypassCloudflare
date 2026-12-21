@@ -60,7 +60,7 @@ func TestCamoufoxDefaultsMergeWithEnvironment(t *testing.T) {
 
 func TestEnsureCamoufoxFontConfigUsesBundledFonts(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"L", "LM", "LMW", "LW"} {
+	for _, name := range []string{"L", "LM", "LMW", "LW", "M", "MW", "W"} {
 		if err := os.MkdirAll(filepath.Join(dir, "fonts", name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -87,6 +87,12 @@ func TestEnsureCamoufoxFontConfigUsesBundledFonts(t *testing.T) {
 		want := "<dir>" + filepath.Join(dir, "fonts", name) + "</dir>"
 		if !strings.Contains(content, want) {
 			t.Fatalf("generated fontconfig missing %q:\n%s", want, content)
+		}
+	}
+	for _, name := range []string{"M", "MW", "W"} {
+		unwanted := "<dir>" + filepath.Join(dir, "fonts", name) + "</dir>"
+		if strings.Contains(content, unwanted) {
+			t.Fatalf("generated fontconfig includes non-Linux font directory %q:\n%s", unwanted, content)
 		}
 	}
 	if strings.Contains(content, `prefix="cwd"`) {

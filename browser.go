@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -137,7 +136,7 @@ func launchBrowserOnce(ctx context.Context, cfg Config, uaOverride string) (*Bro
 
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout, cmd.Stderr = nil, nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		os.RemoveAll(profile)
 		return nil, fmt.Errorf("launch browser: %w", err)
@@ -244,40 +243,13 @@ func waitDevTools(ctx context.Context, profile string, exitCh <-chan struct{}, t
 func (b *Browser) PID() int { return b.pid }
 
 // browserProcessTree returns the browser process and its descendants in BFS
-// order. Reading /proc directly works when perf_event/proc children files are
-// unavailable or restricted.
+// order. Platform helpers read the process table directly so suspension and
+// shutdown include browser helper processes.
 func (b *Browser) browserProcessTree() []int {
 	if b == nil || b.pid <= 1 || b.kind == "" || (b.cmd == nil && b.bridge == nil) {
 		return nil
 	}
-	children := map[int][]int{}
-	if entries, err := os.ReadDir("/proc"); err == nil {
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			pid, err := strconv.Atoi(entry.Name())
-			if err != nil || pid <= 0 {
-				continue
-			}
-			raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-			if err != nil {
-				continue
-			}
-			closeParen := strings.LastIndexByte(string(raw), ')')
-			if closeParen < 0 || closeParen+2 >= len(raw) {
-				continue
-			}
-			fields := strings.Fields(string(raw[closeParen+2:]))
-			if len(fields) < 2 {
-				continue
-			}
-			ppid, err := strconv.Atoi(fields[1])
-			if err == nil && ppid > 0 {
-				children[ppid] = append(children[ppid], pid)
-			}
-		}
-	}
+	children := processChildren()
 	seen := map[int]bool{}
 	order := make([]int, 0, 8)
 	queue := []int{b.pid}
@@ -315,7 +287,7 @@ func (b *Browser) Suspend() {
 		return
 	}
 	for _, pid := range pids {
-		_ = syscall.Kill(pid, syscall.SIGSTOP)
+		_ = suspendProcess(pid)
 	}
 	b.suspended = true
 }
@@ -331,7 +303,7 @@ func (b *Browser) Resume() {
 		return
 	}
 	for _, pid := range b.browserProcessTree() {
-		_ = syscall.Kill(pid, syscall.SIGCONT)
+		_ = resumeProcess(pid)
 	}
 	b.suspended = false
 }
@@ -409,7 +381,7 @@ func (b *Browser) Quit() {
 			case <-b.exitCh:
 			case <-time.After(3 * time.Second):
 				if b.pid > 0 {
-					_ = syscall.Kill(-b.pid, syscall.SIGKILL)
+					_ = terminateProcessGroup(b.pid)
 				}
 				select {
 				case <-b.exitCh:
@@ -417,7 +389,7 @@ func (b *Browser) Quit() {
 				}
 			}
 			if b.pid > 0 {
-				_ = syscall.Kill(-b.pid, syscall.SIGKILL)
+				_ = terminateProcessGroup(b.pid)
 			}
 		}
 		if b.profile != "" {

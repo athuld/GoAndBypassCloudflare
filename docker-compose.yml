@@ -1,8 +1,6 @@
 services:
   goandbypasscloudflare:
-    build:
-      context: .
-    image: goandbypasscloudflare:latest
+    image: ghcr.io/athuld/goandbypasscloudflare:latest
     container_name: goandbypasscloudflare
     ports:
       - "8191:8191"

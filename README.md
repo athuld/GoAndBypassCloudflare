@@ -34,25 +34,31 @@ Best values are verified minima from the recorded sample. Idle resources were sa
 
 ## Quick start
 
-### Docker Compose (recommended)
+### Docker (prebuilt image)
+
+```bash
+docker run -d --name goandbypasscloudflare \
+  -p 8191:8191 --shm-size=2g \
+  ghcr.io/athuld/goandbypasscloudflare:latest
+curl http://localhost:8191/health
+```
+
+### Docker Compose
 
 ```bash
 git clone https://github.com/athuld/GoAndBypassCloudflare.git
 cd GoAndBypassCloudflare
-docker compose up -d --build
+docker compose up -d
 curl http://localhost:8191/health
 ```
 
-### Docker
+Images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64` from version tags: `:latest`, `:3.0.0`, `:3.0`, `:3` and `:sha-<short-sha>`. The image bundles Camoufox and runs headless as a non-root user on port `8191` (`PORT`). To build from source instead:
 
 ```bash
-docker build -t goandbypasscloudflare .
-docker run -d --name goandbypasscloudflare \
-  -p 8191:8191 --shm-size=2g \
-  goandbypasscloudflare --browsers 3
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-The image bundles Camoufox and runs headless as a non-root user. It listens on `PORT` (default `8191`). Override `CAMOUFOX_VERSION` or `CAMOUFOX_URL` at build time to pin a different Camoufox build.
+Local builds can override `CAMOUFOX_VERSION` or `CAMOUFOX_URL` to pin a different Camoufox build.
 
 ### Try it
 
@@ -91,7 +97,7 @@ To use a locally cached Camoufox build with Compose:
 
 ```bash
 CAMOUFOX_DIR="$HOME/.cache/camoufox" \
-  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d --build
+  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d
 ```
 
 ## API compatibility

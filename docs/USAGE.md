@@ -4,17 +4,22 @@ GoAndBypassCloudflare provides an HTTP API for solving Cloudflare challenges, co
 
 ## Installation
 
+### Docker (prebuilt image)
+
+```bash
+docker run --rm -p 8191:8191 --shm-size=2g ghcr.io/athuld/goandbypasscloudflare:latest
+```
+
 ### Docker Compose
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
-### Docker
+### Build from source (Docker)
 
 ```bash
-docker build -t goandbypasscloudflare .
-docker run --rm -p 8191:8191 --shm-size=2g goandbypasscloudflare --browsers 3
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 ### From source
@@ -32,7 +37,7 @@ The Docker image bundles Camoufox and runs it through the embedded Go Juggler br
 
 ```bash
 CAMOUFOX_DIR="$HOME/.cache/camoufox" \
-  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d --build
+  docker compose -f docker-compose.yml -f docker-compose.camoufox.yml up -d
 ```
 
 Without Docker, point `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` at the Camoufox executable; if it is in the standard Camoufox cache it is detected automatically.

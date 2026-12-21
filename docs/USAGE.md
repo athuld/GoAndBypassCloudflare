@@ -168,6 +168,8 @@ Request fields follow FlareSolverr: `cmd`, `url`, `postData`, `cookies` (list of
 
 Both `/` and `/v1` mirror to a target host when `x-hostname` is present, matching the catch-all mirroring behavior.
 
+For Prowlarr configuration, tags, Docker networking and troubleshooting, see [PROWLARR.md](PROWLARR.md).
+
 ## Cache and pool
 
 ```bash

@@ -6,7 +6,7 @@ Every variable is optional and falls back to the default shown. `DefaultConfig()
 
 | Variable | Default | Description |
 |---|---|---|
-| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, `/`, `/v1`, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. |
+| `CF_AUTH_TOKEN` | unset (off) | When set, every request (API routes, `/`, `/v1`, mirroring, `/browsers`, `/openapi.json`, `/docs`, `/redoc`) must send `x-auth-token: <value>` or gets `401`. `GET /health` stays public for liveness probes. Same as `--auth-token`. Never forwarded to mirrored sites. Leave unset for direct Prowlarr access because its FlareSolverr client does not send custom headers; see [PROWLARR.md](PROWLARR.md). |
 
 ## Caching (on by default)
 

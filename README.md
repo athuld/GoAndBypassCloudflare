@@ -111,7 +111,7 @@ GoAndBypassCloudflare is a drop-in replacement for FlareSolverr's `/v1` API. Poi
 | `GET /` | FlareSolverr index response (`msg`, `version`, `userAgent`) |
 | `POST /v1` | Commands: `sessions.create`, `sessions.list`, `sessions.destroy`, `request.get`, `request.post` |
 
-Requests accept `session`, `session_ttl_minutes`, `cookies`, `proxy`, `maxTimeout`, `returnOnlyCookies`, `returnScreenshot`, `disableMedia`, `waitInSeconds`, plus the deprecated fields. Session cookies persist across requests. `PROXY_URL`, `PROXY_USERNAME` and `PROXY_PASSWORD` supply a default proxy when a request has none. Responses, validation messages and error formatting follow FlareSolverr.
+Requests accept `session`, `session_ttl_minutes`, `cookies`, `proxy`, `maxTimeout`, `returnOnlyCookies`, `returnScreenshot`, `disableMedia`, `waitInSeconds`, plus the deprecated fields. Session cookies persist across requests. `PROXY_URL`, `PROXY_USERNAME` and `PROXY_PASSWORD` supply a default proxy when a request has none. Responses, validation messages and error formatting follow FlareSolverr. For Prowlarr setup and troubleshooting, see [docs/PROWLARR.md](docs/PROWLARR.md).
 
 ### CloudflareBypassForScraping and mirroring
 
@@ -235,6 +235,7 @@ Live browser tests use local Camoufox when available and are skipped otherwise. 
 ## Documentation
 
 - [docs/USAGE.md](docs/USAGE.md) — endpoints, request/response examples and API behavior
+- [docs/PROWLARR.md](docs/PROWLARR.md) — Prowlarr setup, Docker networking and troubleshooting
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — environment variables and defaults
 - [benchmarks/README.md](benchmarks/README.md) — benchmark method and reproduction
 - [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — per-site timings, CPU, memory and idle resources

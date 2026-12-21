@@ -154,99 +154,11 @@ func (s *flareStore) updateCookies(id string, cookies []CookieInfo, userAgent st
 	}
 }
 
-type flareV1Request struct {
-	Cmd               *string          `json:"cmd"`
-	URL               string           `json:"url"`
-	PostData          *string          `json:"postData"`
-	Cookies           []map[string]any `json:"cookies"`
-	MaxTimeout        int              `json:"maxTimeout"`
-	Proxy             map[string]any   `json:"proxy"`
-	Session           string           `json:"session"`
-	SessionTTLMinutes int              `json:"session_ttl_minutes"`
-	Headers           []map[string]any `json:"headers"`
-	UserAgent         string           `json:"userAgent"`
-	ReturnOnlyCookies bool             `json:"returnOnlyCookies"`
-	ReturnScreenshot  bool             `json:"returnScreenshot"`
-	Download          bool             `json:"download"`
-	ReturnRawHTML     bool             `json:"returnRawHtml"`
-	WaitInSeconds     int              `json:"waitInSeconds"`
-	DisableMedia      *bool            `json:"disableMedia"`
-	TabsTillVerify    *int             `json:"tabs_till_verify"`
-}
-
-func anyString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
-}
-
-func anyBool(v any) bool {
-	switch x := v.(type) {
-	case bool:
-		return x
-	case string:
-		x = strings.TrimSpace(strings.ToLower(x))
-		return x == "1" || x == "true" || x == "yes" || x == "on"
-	case float64:
-		return x != 0
-	default:
-		return false
-	}
-}
-
-func anyInt64(v any) int64 {
-	switch x := v.(type) {
-	case float64:
-		return int64(x)
-	case json.Number:
-		n, _ := x.Int64()
-		return n
-	case int:
-		return int64(x)
-	case int64:
-		return x
-	case string:
-		n, _ := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
-		return n
-	default:
-		return 0
-	}
-}
-
-func flareCookiesFromRaw(raw []map[string]any) []CookieInfo {
-	out := make([]CookieInfo, 0, len(raw))
-	for _, m := range raw {
-		ci := CookieInfo{
-			Name:     anyString(m["name"]),
-			Value:    anyString(m["value"]),
-			Domain:   anyString(m["domain"]),
-			Path:     anyString(m["path"]),
-			Secure:   anyBool(m["secure"]),
-			HTTPOnly: anyBool(m["httpOnly"]),
-			SameSite: anyString(m["sameSite"]),
-		}
-		if exp := anyInt64(m["expiry"]); exp > 0 {
-			ci.Expiry = exp
-		} else if exp := anyInt64(m["expires"]); exp > 0 {
-			ci.Expiry = exp
-		}
-		if ci.Name == "" {
-			continue
-		}
-		out = append(out, ci)
-	}
-	return out
-}
-
-func flareProxyURL(proxy map[string]any) (string, error) {
-	if len(proxy) == 0 {
+func flareProxyURL(proxy *FlareProxy) (string, error) {
+	if proxy == nil || (strings.TrimSpace(proxy.URL) == "" && proxy.Username == "" && proxy.Password == "") {
 		return "", nil
 	}
-	raw := strings.TrimSpace(anyString(proxy["url"]))
+	raw := strings.TrimSpace(proxy.URL)
 	if raw == "" {
 		return "", errors.New("proxy url is required")
 	}
@@ -257,8 +169,8 @@ func flareProxyURL(proxy map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	user := anyString(proxy["username"])
-	pass := anyString(proxy["password"])
+	user := proxy.Username
+	pass := proxy.Password
 	if user != "" || pass != "" {
 		if user == "" {
 			u.User = url.User(pass)
@@ -277,29 +189,26 @@ func flareFormatSeconds(ms int) string {
 	return strconv.FormatFloat(secs, 'f', -1, 64)
 }
 
-func writeFlareSuccess(c *fiber.Ctx, start time.Time, message string, session any, sessions any, solution any) error {
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"status":         "ok",
-		"message":        message,
-		"session":        session,
-		"sessions":       sessions,
-		"startTimestamp": start.UnixMilli(),
-		"endTimestamp":   time.Now().UnixMilli(),
-		"version":        Version,
-		"solution":       solution,
+func writeFlareSuccess(c *fiber.Ctx, start time.Time, message string, session *string, sessions []string, solution *FlareSolution) error {
+	return c.Status(fiber.StatusOK).JSON(FlareResponse{
+		Status:         "ok",
+		Message:        message,
+		Session:        session,
+		Sessions:       sessions,
+		StartTimestamp: start.UnixMilli(),
+		EndTimestamp:   time.Now().UnixMilli(),
+		Version:        Version,
+		Solution:       solution,
 	})
 }
 
 func writeFlareError(c *fiber.Ctx, start time.Time, message string) error {
-	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-		"status":         "error",
-		"message":        "Error: " + message,
-		"session":        nil,
-		"sessions":       nil,
-		"startTimestamp": start.UnixMilli(),
-		"endTimestamp":   time.Now().UnixMilli(),
-		"version":        Version,
-		"solution":       nil,
+	return c.Status(fiber.StatusInternalServerError).JSON(FlareResponse{
+		Status:         "error",
+		Message:        "Error: " + message,
+		StartTimestamp: start.UnixMilli(),
+		EndTimestamp:   time.Now().UnixMilli(),
+		Version:        Version,
 	})
 }
 
@@ -315,10 +224,10 @@ func (s *Server) handleFlareIndex(c *fiber.Ctx) error {
 	if hasHeader(c, "x-hostname") {
 		return s.mirrorFromRoute(c)
 	}
-	return c.JSON(fiber.Map{
-		"msg":       "FlareSolverr is ready!",
-		"version":   Version,
-		"userAgent": s.flareUserAgent(),
+	return c.JSON(FlareIndexResponse{
+		Msg:       "FlareSolverr is ready!",
+		Version:   Version,
+		UserAgent: s.flareUserAgent(),
 	})
 }
 
@@ -330,29 +239,26 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	if s.flares == nil {
 		s.flares = newFlareStore()
 	}
-	var req flareV1Request
+	var req FlareRequest
 	if body := strings.TrimSpace(string(c.Body())); body != "" {
 		if err := json.Unmarshal([]byte(body), &req); err != nil {
 			return writeFlareError(c, start, err.Error())
 		}
 	}
-	if len(req.Proxy) == 0 && os.Getenv("PROXY_URL") != "" {
-		proxy := map[string]any{"url": os.Getenv("PROXY_URL")}
-		user := os.Getenv("PROXY_USERNAME")
-		pass := os.Getenv("PROXY_PASSWORD")
-		if user != "" || pass != "" {
-			proxy["username"] = user
-			proxy["password"] = pass
+	if req.Proxy == nil && os.Getenv("PROXY_URL") != "" {
+		req.Proxy = &FlareProxy{
+			URL:      os.Getenv("PROXY_URL"),
+			Username: os.Getenv("PROXY_USERNAME"),
+			Password: os.Getenv("PROXY_PASSWORD"),
 		}
-		req.Proxy = proxy
 	}
-	if req.Cmd == nil {
+	if req.Cmd == "" {
 		return writeFlareError(c, start, "Request parameter 'cmd' is mandatory.")
 	}
-	cmd := *req.Cmd
+	cmd := req.Cmd
 	setRequestLogMeta(c, cmd, req.URL)
 	switch cmd {
-	case "sessions.create":
+	case FlareCmdSessionsCreate:
 		proxy, err := flareProxyURL(req.Proxy)
 		if err != nil {
 			return writeFlareError(c, start, err.Error())
@@ -362,15 +268,16 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 		if fresh {
 			msg = "Session created successfully."
 		}
-		return writeFlareSuccess(c, start, msg, sess.ID, nil, nil)
-	case "sessions.list":
+		id := sess.ID
+		return writeFlareSuccess(c, start, msg, &id, nil, nil)
+	case FlareCmdSessionsList:
 		return writeFlareSuccess(c, start, "", nil, s.flares.list(), nil)
-	case "sessions.destroy":
+	case FlareCmdSessionsDestroy:
 		if req.Session == "" || !s.flares.destroy(req.Session) {
 			return writeFlareError(c, start, "The session doesn't exist.")
 		}
 		return writeFlareSuccess(c, start, "The session has been removed.", nil, nil, nil)
-	case "request.get", "request.post":
+	case FlareCmdRequestGet, FlareCmdRequestPost:
 	default:
 		return writeFlareError(c, start, fmt.Sprintf("Request parameter 'cmd' = '%s' is invalid.", cmd))
 	}
@@ -420,7 +327,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 			return writeFlareError(c, start, err.Error())
 		}
 	}
-	requestCookies := flareCookiesFromRaw(req.Cookies)
+	requestCookies := req.Cookies
 	timeout := time.Duration(req.MaxTimeout) * time.Millisecond
 	ctx, cancel := context.WithTimeout(c.UserContext(), timeout)
 	defer cancel()
@@ -475,30 +382,33 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	if cookies == nil {
 		cookies = []CookieInfo{}
 	}
-	solution := map[string]any{
-		"url":             result.URL,
-		"status":          200,
-		"headers":         map[string]any{},
-		"response":        result.HTML,
-		"cookies":         cookies,
-		"userAgent":       result.UserAgent,
-		"screenshot":      nil,
-		"turnstile_token": nil,
+	html := result.HTML
+	solution := &FlareSolution{
+		URL:            result.URL,
+		Status:         200,
+		Headers:        map[string]any{},
+		Response:       &html,
+		Cookies:        cookies,
+		UserAgent:      result.UserAgent,
+		Screenshot:     nil,
+		TurnstileToken: nil,
 	}
 	if result.Screenshot != "" {
-		solution["screenshot"] = result.Screenshot
+		screenshot := result.Screenshot
+		solution.Screenshot = &screenshot
 	}
 	if req.ReturnOnlyCookies {
-		solution["headers"] = nil
-		solution["response"] = nil
+		solution.Headers = nil
+		solution.Response = nil
 	}
 	message := "Challenge not detected!"
 	if result.ChallengeSolved {
 		message = "Challenge solved!"
 	}
-	var sessionVal any
+	var sessionVal *string
 	if req.Session != "" {
-		sessionVal = req.Session
+		id := req.Session
+		sessionVal = &id
 	}
 	return writeFlareSuccess(c, start, message, sessionVal, nil, solution)
 }

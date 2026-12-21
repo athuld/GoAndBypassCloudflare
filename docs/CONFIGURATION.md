@@ -80,7 +80,7 @@ Default logs are minimal human-readable lines on stderr, one per event (for exam
 | `CF_HTML_SETTLE_MAX` | `1.2` | Maximum seconds `/html` waits for the DOM to stabilise. |
 | `CF_FETCH_MAX_BYTES` | `52428800` | Largest response `/fetch` returns (50 MB). |
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
-| `PORT` | `8000` | Port for the server and the CLI default / Compose healthcheck. |
+| `PORT` | `8191` | Port for the server and the CLI default / Compose healthcheck. |
 
 Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the Camoufox cache. Camoufox is the default engine.
 

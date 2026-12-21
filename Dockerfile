@@ -58,8 +58,8 @@ RUN chown -R app:app /app
 ENV CF_HEADLESS=true \
     CF_BROWSERS=3 \
     CF_CACHE_ENABLED=true \
-    PORT=8000
+    PORT=8191
 USER app
-EXPOSE 8000
+EXPOSE 8191
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/goandbypasscloudflare"]

@@ -5,7 +5,7 @@ services:
     image: goandbypasscloudflare:latest
     container_name: goandbypasscloudflare
     ports:
-      - "8000:8000"
+      - "8191:8191"
     environment:
       - WORKERS=3
       # - CF_AUTH_TOKEN=change-me  # require x-auth-token on every request

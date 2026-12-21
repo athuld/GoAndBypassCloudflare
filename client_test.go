@@ -1,0 +1,238 @@
+package goandbypasscloudflare
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func startClientTestServer(t *testing.T, srv *Server) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.app.Listener(ln) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.app.ShutdownWithContext(ctx)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("test HTTP server did not stop")
+		}
+	})
+	return "http://" + ln.Addr().String()
+}
+
+func clientTestServer(t *testing.T, cfg Config) (*fakeFlareBypass, *fakeMirror, string) {
+	t.Helper()
+	cfg.LogLevel = "error"
+	bypass := &fakeFlareBypass{fakeBypass: &fakeBypass{
+		cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cookie"}, UserAgent: "UA"},
+		htmlResp:    &BrowserData{HTML: "<html>ok</html>", URL: "https://example.com/final", UserAgent: "UA", Cookies: map[string]string{"a": "b"}},
+		fetchResp:   &BrowserData{Body: []byte(`{"ok":true}`), StatusCode: 200, ContentType: "application/json", URL: "https://example.com/final", UserAgent: "UA", Cookies: map[string]string{"a": "b"}},
+		tsResp:      &TurnstileToken{Token: "ts-token", UserAgent: "UA", ElapsedTime: 1.5},
+		pool:        PoolStats{Total: 1, Available: 1, Browsers: []BrowserStats{{Index: 0, State: "idle"}}},
+		cache:       CacheStats{CachedEntries: 2, TotalHostnames: 1, Hostnames: []string{"example.com"}},
+		clearCount:  3,
+		enabled:     true,
+	}}
+	mirror := &fakeMirror{resp: &MirrorResponse{
+		StatusCode: 201,
+		Headers:    http.Header{"X-Upstream": []string{"yes"}, "Content-Type": []string{"text/plain"}},
+		Body:       []byte("mirrored"),
+	}}
+	srv := NewServer(cfg, bypass, mirror)
+	return bypass, mirror, startClientTestServer(t, srv)
+}
+
+func TestClientCoversEveryEndpoint(t *testing.T) {
+	bypass, mirror, baseURL := clientTestServer(t, DefaultConfig())
+	client := NewClient(baseURL, "")
+	ctx := context.Background()
+
+	health, err := client.Health(ctx)
+	if err != nil || health.Status != "ok" {
+		t.Fatalf("Health = %#v, %v", health, err)
+	}
+	index, err := client.Index(ctx)
+	if err != nil || index.Msg != "FlareSolverr is ready!" || index.Version != Version {
+		t.Fatalf("Index = %#v, %v", index, err)
+	}
+	cookies, err := client.Cookies(ctx, CookiesRequest{URL: "https://example.com", Retries: 2, BypassCookieCache: true})
+	if err != nil || cookies.Cookies["cf_clearance"] != "cookie" || cookies.UserAgent != "UA" {
+		t.Fatalf("Cookies = %#v, %v", cookies, err)
+	}
+	html, err := client.HTML(ctx, HTMLRequest{URL: "https://example.com", BypassCookieCache: true})
+	if err != nil || html.HTML != "<html>ok</html>" || html.FinalURL != "https://example.com/final" || html.UserAgent != "UA" || html.CookieCount != 1 {
+		t.Fatalf("HTML = %#v, %v", html, err)
+	}
+	fetched, err := client.Fetch(ctx, FetchRequest{URL: "https://example.com"})
+	if err != nil || string(fetched.Body) != `{"ok":true}` || fetched.ContentType != "application/json" || fetched.StatusCode != 200 || fetched.FinalURL == "" {
+		t.Fatalf("Fetch = %#v, %v", fetched, err)
+	}
+	turnstile, err := client.Turnstile(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "site"})
+	if err != nil || turnstile.Token != "ts-token" || turnstile.SiteKey != "site" || turnstile.ElapsedTime != 1.5 {
+		t.Fatalf("Turnstile = %#v, %v", turnstile, err)
+	}
+	turnstileGet, err := client.TurnstileGet(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "site"})
+	if err != nil || turnstileGet.Token != "ts-token" || turnstileGet.URL != "https://example.com" {
+		t.Fatalf("TurnstileGet = %#v, %v", turnstileGet, err)
+	}
+	browsers, err := client.Browsers(ctx)
+	if err != nil || browsers.Total != 1 || len(browsers.Browsers) != 1 {
+		t.Fatalf("Browsers = %#v, %v", browsers, err)
+	}
+	stats, err := client.CacheStats(ctx)
+	if err != nil || stats.CachedEntries != 2 || stats.TotalHostnames != 1 {
+		t.Fatalf("CacheStats = %#v, %v", stats, err)
+	}
+	cleared, err := client.ClearCache(ctx)
+	if err != nil || cleared.Status != "success" || cleared.Message != "Cache cleared successfully - 3 entries removed" {
+		t.Fatalf("ClearCache = %#v, %v", cleared, err)
+	}
+	openapi, err := client.OpenAPI(ctx)
+	if err != nil || !json.Valid(openapi) || !bytes.Contains(openapi, []byte(`"/v1"`)) {
+		t.Fatalf("OpenAPI err=%v body=%s", err, openapi)
+	}
+	docs, err := client.Docs(ctx)
+	if err != nil || !bytes.Contains(docs, []byte("openapi.json")) {
+		t.Fatalf("Docs err=%v body=%s", err, docs)
+	}
+	redoc, err := client.Redoc(ctx)
+	if err != nil || !bytes.Contains(redoc, []byte("openapi.json")) {
+		t.Fatalf("Redoc err=%v body=%s", err, redoc)
+	}
+
+	mirrored, err := client.Mirror(ctx, MirrorInput{
+		Method:      http.MethodPost,
+		Hostname:    "example.com",
+		Path:        "/api/submit",
+		QueryString: "a=1",
+		Headers:     http.Header{"X-Custom": []string{"client"}},
+		Body:        []byte("payload"),
+		BypassCache: true,
+	})
+	if err != nil || mirrored.StatusCode != 201 || string(mirrored.Body) != "mirrored" || mirrored.Headers.Get("X-Upstream") != "yes" {
+		t.Fatalf("Mirror = %#v, %v", mirrored, err)
+	}
+	if len(mirror.inputs) != 1 {
+		t.Fatalf("mirror inputs = %d", len(mirror.inputs))
+	}
+	in := mirror.inputs[0]
+	if in.Method != http.MethodPost || in.Hostname != "example.com" || in.Path != "/api/submit" || in.QueryString != "a=1" || !in.BypassCache || string(in.Body) != "payload" || in.Headers.Get("X-Custom") != "client" {
+		t.Fatalf("unexpected mirror input: %#v", in)
+	}
+	// Upstream 404s still carry the mirror version header and are not API errors.
+	mirror.resp.StatusCode = 404
+	missing, err := client.Mirror(ctx, MirrorInput{Hostname: "example.com", Path: "/missing"})
+	if err != nil || missing.StatusCode != 404 {
+		t.Fatalf("missing mirror result = %#v, %v", missing, err)
+	}
+	// Upstream fetch failures return a response too.
+	bypass.fetchResp = &BrowserData{Body: []byte("missing"), StatusCode: 404, ContentType: "text/plain", URL: "https://example.com/missing"}
+	fetchNotFound, err := client.Fetch(ctx, FetchRequest{URL: "https://example.com/missing"})
+	if err != nil || fetchNotFound.StatusCode != 404 || string(fetchNotFound.Body) != "missing" {
+		t.Fatalf("fetch 404 = %#v, %v", fetchNotFound, err)
+	}
+
+	created, err := client.CreateSession(ctx, "worker", nil, 0)
+	if err != nil || created.Status != "ok" || created.Session == nil || *created.Session != "worker" {
+		t.Fatalf("CreateSession = %#v, %v", created, err)
+	}
+	listed, err := client.ListSessions(ctx)
+	if err != nil || len(listed.Sessions) != 1 || listed.Sessions[0] != "worker" {
+		t.Fatalf("ListSessions = %#v, %v", listed, err)
+	}
+	got, err := client.RequestGet(ctx, FlareRequest{URL: "https://example.com", Session: "worker"})
+	if err != nil || got.Solution == nil || got.Solution.URL != "https://example.com" || got.Solution.Response == nil || *got.Solution.Response != "<html><title>Example Domain</title></html>" {
+		t.Fatalf("RequestGet = %#v, %v", got, err)
+	}
+	postData := "a=1"
+	posted, err := client.RequestPost(ctx, FlareRequest{URL: "https://example.com", PostData: &postData})
+	if err != nil || posted.Solution == nil || len(posted.Solution.Cookies) == 0 {
+		t.Fatalf("RequestPost = %#v, %v", posted, err)
+	}
+	destroyed, err := client.DestroySession(ctx, "worker")
+	if err != nil || destroyed.Status != "ok" || destroyed.Message != "The session has been removed." {
+		t.Fatalf("DestroySession = %#v, %v", destroyed, err)
+	}
+}
+
+func TestClientAPIAndValidationErrors(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AuthToken = "secret"
+	_, _, baseURL := clientTestServer(t, cfg)
+	ctx := context.Background()
+
+	noAuth := NewClient(baseURL, "")
+	// /health remains public even with auth enabled.
+	health, err := noAuth.Health(ctx)
+	if err != nil || health.Status != "ok" {
+		t.Fatalf("public health = %#v, %v", health, err)
+	}
+	_, err = noAuth.Index(ctx)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Detail != "Missing or invalid x-auth-token header" || !IsAPIError(err) {
+		t.Fatalf("expected 401 APIError, got %v", err)
+	}
+
+	client := NewClient(baseURL, "secret")
+	_, err = client.Cookies(ctx, CookiesRequest{})
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.Contains(apiErr.Detail, "url parameter is required") {
+		t.Fatalf("expected cookies 400 APIError, got %v", err)
+	}
+	_, err = client.Turnstile(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: " "})
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnprocessableEntity || len(apiErr.Validation) != 1 || apiErr.Validation[0].Msg != "Value error, sitekey cannot be empty" {
+		t.Fatalf("expected turnstile validation APIError, got %#v", apiErr)
+	}
+	resp, err := client.Flare(ctx, FlareRequest{Cmd: "request.bad"})
+	if err == nil || resp == nil || resp.Status != "error" || !strings.Contains(resp.Message, "is invalid") {
+		t.Fatalf("expected flare command error response, got resp=%#v err=%v", resp, err)
+	}
+	if !errors.As(err, &apiErr) || apiErr.Flare == nil || apiErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected flare APIError, got %#v", apiErr)
+	}
+}
+
+func TestNewClientDefaults(t *testing.T) {
+	client := NewClient("", "")
+	if client.BaseURL != DefaultBaseURL || DefaultPort != 8191 || DefaultListenAddr != "0.0.0.0:8191" || DefaultBaseURL != "http://localhost:8191" {
+		t.Fatalf("unexpected defaults: %#v", client)
+	}
+	endpoint, err := client.endpoint("/health", "")
+	if err != nil || endpoint != "http://localhost:8191/health" {
+		t.Fatalf("endpoint = %q, %v", endpoint, err)
+	}
+}
+
+func TestClientMirrorUpstreamErrorKeepsBody(t *testing.T) {
+	_, mirror, baseURL := clientTestServer(t, DefaultConfig())
+	mirror.resp.StatusCode = http.StatusBadGateway
+	mirror.resp.Body = []byte("upstream unavailable")
+	resp, err := NewClient(baseURL, "").Mirror(context.Background(), MirrorInput{Hostname: "example.com", Path: "/bad"})
+	if err != nil || resp.StatusCode != http.StatusBadGateway || string(resp.Body) != "upstream unavailable" {
+		t.Fatalf("mirror upstream failure = %#v, %v", resp, err)
+	}
+	// A client-side API error on mirror still maps to APIError.
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/missing-host", nil)
+	httpResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(httpResp.Body)
+	httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), msgMirrorHostname) {
+		t.Fatalf("direct mirror error = %d %s", httpResp.StatusCode, body)
+	}
+}

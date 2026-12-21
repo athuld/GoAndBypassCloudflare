@@ -18,7 +18,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := goandbypasscloudflare.Start(ctx, cfg, "0.0.0.0:8000"); err != nil {
+	if err := goandbypasscloudflare.Start(ctx, cfg, goandbypasscloudflare.DefaultListenAddr); err != nil {
 		log.Fatal(err)
 	}
 }

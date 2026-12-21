@@ -24,7 +24,7 @@ func TestNewLoggerMinimalHumanFormat(t *testing.T) {
 	logger.Info("flare request served from response cache", "url", "https://example.com/", "bytes", 557)
 	logger.Info("request completed", "method", "GET", "path", "/fetch", "query", "url=x", "status", 200, "duration_ms", 4, "ip", "1.2.3.4")
 	logger.Warn("request completed", "method", "GET", "path", "/cookies", "status", 404, "duration_ms", 1)
-	logger.Info("starting GoAndBypassCloudflare", "addr", "0.0.0.0:8000", "browsers", 3, "workers", 3, "log_level", "info")
+	logger.Info("starting GoAndBypassCloudflare", "addr", "0.0.0.0:8191", "browsers", 3, "workers", 3, "log_level", "info")
 	logger.Debug("request started", "method", "GET", "path", "/fetch", "query", "url=x", "ip", "1.2.3.4", "target_host", "example.com")
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -42,7 +42,7 @@ func TestNewLoggerMinimalHumanFormat(t *testing.T) {
 		{logTagCache, ansiCyan, "flare request served from response cache: https://example.com/ (557 bytes)"},
 		{logTagRequest, ansiGreen, "GET /fetch?url=x -> 200 in 4ms"},
 		{logTagWarn, ansiYellow, "GET /cookies -> 404 in 1ms"},
-		{logTagInfo, ansiBlue, "starting GoAndBypassCloudflare on 0.0.0.0:8000 (3 browsers, 3 workers)"},
+		{logTagInfo, ansiBlue, "starting GoAndBypassCloudflare on 0.0.0.0:8191 (3 browsers, 3 workers)"},
 		{logTagRequest, ansiGreen, "GET /fetch?url=x (example.com)"},
 	}
 	for i, tc := range want {

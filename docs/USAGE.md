@@ -14,7 +14,7 @@ docker compose up -d --build
 
 ```bash
 docker build -t goandbypasscloudflare .
-docker run --rm -p 8000:8000 --shm-size=2g goandbypasscloudflare --browsers 3
+docker run --rm -p 8191:8191 --shm-size=2g goandbypasscloudflare --browsers 3
 ```
 
 ### From source
@@ -43,13 +43,13 @@ When `CF_AUTH_TOKEN` (or `--auth-token`) is set, every request must include `x-a
 
 ```bash
 ./goandbypasscloudflare --auth-token change-me
-curl -H "x-auth-token: change-me" "http://localhost:8000/cookies?url=https://example.com"
+curl -H "x-auth-token: change-me" "http://localhost:8191/cookies?url=https://example.com"
 ```
 
 ## Cookies — `GET /cookies`
 
 ```bash
-curl "http://localhost:8000/cookies?url=https://protected-site.com"
+curl "http://localhost:8191/cookies?url=https://protected-site.com"
 ```
 
 ```json
@@ -66,7 +66,7 @@ Send both `cookies` and `user_agent` back when using the cookies in your own HTT
 ## Rendered HTML — `GET /html`
 
 ```bash
-curl "http://localhost:8000/html?url=https://protected-site.com"
+curl "http://localhost:8191/html?url=https://protected-site.com"
 ```
 
 Returns raw HTML as `text/html; charset=utf-8` after the challenge clears, or from the response cache when caching is enabled. `CF_HTML_SETTLE_*` controls DOM settling. Response headers:
@@ -79,7 +79,7 @@ Returns raw HTML as `text/html; charset=utf-8` after the challenge clears, or fr
 ## Raw bytes — `GET /fetch`
 
 ```bash
-curl -o paper.pdf "http://localhost:8000/fetch?url=https://example.com/files/paper.pdf"
+curl -o paper.pdf "http://localhost:8191/fetch?url=https://example.com/files/paper.pdf"
 ```
 
 The browser solves the challenge on the URL's origin, fetches the resource from inside the page, and returns the response bytes with the status and `Content-Type` from the target server. If that fetch returns HTML, the browser waits briefly for a non-HTML document response (JS-gated downloads) and downloads that URL directly. Size is capped by `CF_FETCH_MAX_BYTES` (50 MB). Params: `url`, `proxy`, `bypassCookieCache`. Same `x-cf-bypasser-*` headers as `/html`.
@@ -87,11 +87,11 @@ The browser solves the challenge on the URL's origin, fetches the resource from 
 ## Turnstile — `GET` or `POST /turnstile`
 
 ```bash
-curl "http://localhost:8000/turnstile?url=https://example.com/login&sitekey=0x4AAAAAA..."
+curl "http://localhost:8191/turnstile?url=https://example.com/login&sitekey=0x4AAAAAA..."
 ```
 
 ```bash
-curl -X POST "http://localhost:8000/turnstile" \
+curl -X POST "http://localhost:8191/turnstile" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://example.com/login","sitekey":"0x4AAAAAA...","action":"login","proxy":"http://user:pass@host:port"}'
 ```
@@ -113,9 +113,9 @@ Fields: `url` and `sitekey` are required; `action`, `cdata`, `pagedata` and `pro
 Point your client at this server and pass the target host in `x-hostname`:
 
 ```bash
-curl "http://localhost:8000/api/data" -H "x-hostname: example.com"
+curl "http://localhost:8191/api/data" -H "x-hostname: example.com"
 
-curl -X POST "http://localhost:8000/api/submit" \
+curl -X POST "http://localhost:8191/api/submit" \
   -H "x-hostname: example.com" \
   -H "Content-Type: application/json" \
   -d '{"key":"value"}'
@@ -142,9 +142,9 @@ The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cl
 `GET /` returns the FlareSolverr index JSON. `POST /v1` accepts a JSON command body and returns the FlareSolverr v1 response shape (`status`, `message`, `session`, `sessions`, `startTimestamp`, `endTimestamp`, `version`, `solution`).
 
 ```bash
-curl http://localhost:8000/
+curl http://localhost:8191/
 
-curl -X POST http://localhost:8000/v1 \
+curl -X POST http://localhost:8191/v1 \
   -H "Content-Type: application/json" \
   -d '{"cmd":"request.get","url":"https://protected-site.com","maxTimeout":60000,"returnOnlyCookies":false}'
 ```
@@ -164,9 +164,9 @@ Both `/` and `/v1` mirror to a target host when `x-hostname` is present, matchin
 ## Cache and pool
 
 ```bash
-curl http://localhost:8000/cache/stats
-curl -X POST http://localhost:8000/cache/clear
-curl http://localhost:8000/browsers
+curl http://localhost:8191/cache/stats
+curl -X POST http://localhost:8191/cache/clear
+curl http://localhost:8191/browsers
 ```
 
 `/cache/stats` returns `{"cached_entries":N,"total_hostnames":M,"hostnames":[...]}` and `/cache/clear` returns `{"status":"success","message":"Cache cleared successfully - N entries removed"}`. Clearing the cache also closes cached mirror sessions but leaves the browser pool running.
@@ -185,7 +185,7 @@ curl http://localhost:8000/browsers
 Every request receives a trace ID, echoed in the `X-Request-ID` response header. Send your own `X-Request-ID` header (letters, digits, `-`, `_`, `.`, `:` up to 128 characters) to correlate logs with an upstream service; invalid values are replaced with a generated ID.
 
 ```bash
-curl -H "X-Request-ID: order-42" "http://localhost:8000/cookies?url=https://example.com"
+curl -H "X-Request-ID: order-42" "http://localhost:8191/cookies?url=https://example.com"
 ```
 
 With `CF_LOG_TRACE_ID=true` on the server, log lines include `trace_id=order-42` for correlation.
@@ -254,7 +254,48 @@ To run the HTTP API from Go without the CLI:
 
 ```go
 cfg := goandbypasscloudflare.DefaultConfig()
-err := goandbypasscloudflare.Start(ctx, cfg, "0.0.0.0:8000")
+err := goandbypasscloudflare.Start(ctx, cfg, "0.0.0.0:8191")
 ```
 
 For custom servers use `NewDefaultServer(cfg)` and call `Start`, or mount `server.Handler()` on your own listener. `NewServer(cfg, backend, mirror)` accepts custom `BypassService` and `MirrorService` implementations for tests or embedding.
+
+
+## Typed HTTP client
+
+`goandbypasscloudflare.Client` calls every HTTP endpoint and decodes into exported request and response structs. `NewClient` defaults an empty base URL to `http://localhost:8191`; set `AuthToken` for `x-auth-token` authentication or replace `HTTPClient` to customise transport.
+
+```go
+client := goandbypasscloudflare.NewClient(goandbypasscloudflare.DefaultBaseURL, "")
+client.AuthToken = "change-me" // optional
+
+health, err := client.Health(ctx)
+index, err := client.Index(ctx)
+cookies, err := client.Cookies(ctx, goandbypasscloudflare.CookiesRequest{URL: "https://example.com", Retries: 3})
+html, err := client.HTML(ctx, goandbypasscloudflare.HTMLRequest{URL: "https://example.com"})
+raw, err := client.Fetch(ctx, goandbypasscloudflare.FetchRequest{URL: "https://example.com/report.pdf"})
+token, err := client.Turnstile(ctx, goandbypasscloudflare.TurnstileRequest{URL: "https://example.com", SiteKey: "0x4AAAAAA..."})
+token, err = client.TurnstileGet(ctx, goandbypasscloudflare.TurnstileRequest{URL: "https://example.com", SiteKey: "0x4AAAAAA..."})
+browsers, err := client.Browsers(ctx)
+stats, err := client.CacheStats(ctx)
+cleared, err := client.ClearCache(ctx)
+spec, err := client.OpenAPI(ctx)
+docs, err := client.Docs(ctx)
+redoc, err := client.Redoc(ctx)
+
+flared, err := client.RequestGet(ctx, goandbypasscloudflare.FlareRequest{URL: "https://example.com"})
+created, err := client.CreateSession(ctx, "my-session", nil, 0)
+sessions, err := client.ListSessions(ctx)
+postData := "field=value"
+posted, err := client.RequestPost(ctx, goandbypasscloudflare.FlareRequest{URL: "https://example.com", Session: "my-session", PostData: &postData})
+destroyed, err := client.DestroySession(ctx, "my-session")
+
+mirrored, err := client.Mirror(ctx, goandbypasscloudflare.MirrorInput{
+    Method: "POST", Hostname: "example.com", Path: "/api/submit",
+    Headers: http.Header{"Content-Type": {"application/json"}},
+    Body:    []byte(`{"key":"value"}`),
+})
+```
+
+Exported types include `HealthResponse`, `ErrorResponse`, `ValidationErrorResponse`, `CookiesRequest`, `CookiesResponse`, `HTMLRequest`, `HTMLResponse`, `FetchRequest`, `FetchResponse`, `TurnstileRequest`, `TurnstileResponse`, `CacheClearResponse`, `CacheStats`, `PoolStats`, `FlareRequest`, `FlareResponse`, `FlareSolution`, `FlareProxy`, `FlareIndexResponse`, `MirrorInput` and `MirrorResponse`. API errors return `*APIError` with `StatusCode`, `Detail`, `Validation`, `Flare`, `Header` and raw `Body`. Fetch and mirror return upstream non-2xx responses in their typed result instead of an error.
+
+`Start`, `Server.Start` and the CLI default to `0.0.0.0:8191`, matching FlareSolverr. Use `DefaultHost`, `DefaultPort`, `DefaultListenAddr` and `DefaultBaseURL` for configuration in Go code. Passing an empty address to `Start` or `Server.Start` uses `DefaultListenAddr`.

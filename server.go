@@ -96,6 +96,9 @@ func (s *Server) Handler() *fiber.App { return s.app }
 
 // Start launches the browser pool, serves HTTP on addr and shuts down when ctx is cancelled.
 func (s *Server) Start(ctx context.Context, addr string) error {
+	if strings.TrimSpace(addr) == "" {
+		addr = DefaultListenAddr
+	}
 	if s.ownsBypasser {
 		if starter, ok := s.bypasser.(interface{ Start(context.Context) error }); ok {
 			if err := starter.Start(ctx); err != nil {
@@ -257,7 +260,7 @@ func (s *Server) buildApp() {
 				code = fe.Code
 			}
 			s.log(c.UserContext(), slog.LevelError, "unhandled request error", "error", safeErrorForLog(err), "status", code)
-			return c.Status(code).JSON(fiber.Map{"detail": msgInternalError})
+			return c.Status(code).JSON(ErrorResponse{Detail: msgInternalError})
 		},
 	})
 	s.app.Use(s.traceMiddleware)
@@ -316,7 +319,7 @@ func (s *Server) middleware(c *fiber.Ctx) error {
 	if s.cfg.AuthToken != "" {
 		given := string(c.Request().Header.Peek("x-auth-token"))
 		if !hmac.Equal([]byte(given), []byte(s.cfg.AuthToken)) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"detail": "Missing or invalid x-auth-token header"})
+			return c.Status(fiber.StatusUnauthorized).JSON(ErrorResponse{Detail: "Missing or invalid x-auth-token header"})
 		}
 	}
 	return c.Next()
@@ -337,16 +340,12 @@ func headerValue(c *fiber.Ctx, name string) string {
 }
 
 func detail(c *fiber.Ctx, status int, message string) error {
-	return c.Status(status).JSON(fiber.Map{"detail": message})
+	return c.Status(status).JSON(ErrorResponse{Detail: message})
 }
 
 func validationError(c *fiber.Ctx, loc []any, msg, typ string) error {
-	return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
-		"detail": []fiber.Map{{
-			"loc":  loc,
-			"msg":  msg,
-			"type": typ,
-		}},
+	return c.Status(fiber.StatusUnprocessableEntity).JSON(ValidationErrorResponse{
+		Detail: []ValidationErrorItem{{Loc: loc, Msg: msg, Type: typ}},
 	})
 }
 
@@ -416,7 +415,7 @@ func parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery, bool) {
 }
 
 func (s *Server) handleHealth(c *fiber.Ctx) error {
-	return c.Status(http.StatusOK).JSON(fiber.Map{"status": "ok"})
+	return c.Status(http.StatusOK).JSON(HealthResponse{Status: "ok"})
 }
 
 func (s *Server) handleCookies(c *fiber.Ctx) error {
@@ -444,7 +443,7 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 		cookies = map[string]string{}
 	}
 	s.log(ctx, slog.LevelDebug, "cookies generated", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "cookies_count", len(cookies), "duration_ms", time.Since(start).Milliseconds())
-	return c.JSON(fiber.Map{"cookies": cookies, "user_agent": data.UserAgent})
+	return c.JSON(CookiesResponse{Cookies: cookies, UserAgent: data.UserAgent})
 }
 
 func (s *Server) handleHTML(c *fiber.Ctx) error {
@@ -530,9 +529,9 @@ func (s *Server) handleCacheClear(c *fiber.Ctx) error {
 		s.mirror.Cleanup()
 	}
 	s.log(c.UserContext(), slog.LevelDebug, "cache cleared", "entries_removed", cleared, "duration_ms", time.Since(start).Milliseconds())
-	return c.JSON(fiber.Map{
-		"status":  "success",
-		"message": fmt.Sprintf("Cache cleared successfully - %d entries removed", cleared),
+	return c.JSON(CacheClearResponse{
+		Status:  "success",
+		Message: fmt.Sprintf("Cache cleared successfully - %d entries removed", cleared),
 	})
 }
 
@@ -676,12 +675,12 @@ func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
 		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
 	}
 	s.log(ctx, slog.LevelDebug, "turnstile solved", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "elapsed_time_s", data.ElapsedTime, "duration_ms", time.Since(start).Milliseconds())
-	return c.JSON(fiber.Map{
-		"token":        data.Token,
-		"user_agent":   data.UserAgent,
-		"elapsed_time": data.ElapsedTime,
-		"sitekey":      req.SiteKey,
-		"url":          req.URL,
+	return c.JSON(TurnstileResponse{
+		Token:       data.Token,
+		UserAgent:   data.UserAgent,
+		ElapsedTime: data.ElapsedTime,
+		SiteKey:     req.SiteKey,
+		URL:         req.URL,
 	})
 }
 

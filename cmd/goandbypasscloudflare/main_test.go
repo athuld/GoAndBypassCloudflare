@@ -23,6 +23,17 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	}
 }
 
+func TestParseFlagsDefaultsToFlareSolverrPort(t *testing.T) {
+	t.Setenv("PORT", "")
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.port != 8191 {
+		t.Fatalf("default port = %d, want 8191", cfg.port)
+	}
+}
+
 func TestParseFlagsCacheCanBeDisabled(t *testing.T) {
 	t.Setenv("CF_CACHE_ENABLED", "false")
 	cfg, err := parseFlags(nil, io.Discard)

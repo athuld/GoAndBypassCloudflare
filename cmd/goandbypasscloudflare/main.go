@@ -47,7 +47,7 @@ func envBoolOr(key string, def bool) bool {
 }
 
 func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
-	defPort := envIntOr("PORT", 8000)
+	defPort := envIntOr("PORT", goandbypasscloudflare.DefaultPort)
 	defBrowsers := envIntOr("CF_BROWSERS", 3)
 	defLogLevel := os.Getenv("CF_LOG_LEVEL")
 	if defLogLevel == "" {
@@ -57,7 +57,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	cfg := cliConfig{}
 	fs := flag.NewFlagSet("goandbypasscloudflare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&cfg.host, "host", "0.0.0.0", "Host to bind to")
+	fs.StringVar(&cfg.host, "host", goandbypasscloudflare.DefaultHost, "Host to bind to")
 	fs.IntVar(&cfg.port, "port", defPort, "Port to bind to (env PORT)")
 	fs.IntVar(&cfg.workers, "workers", 1, "Number of worker processes")
 	fs.StringVar(&cfg.logLevel, "log-level", defLogLevel, "Log level: debug, info, warn or error (env CF_LOG_LEVEL)")
@@ -115,7 +115,7 @@ func cliLogLevel(raw string) slog.Level {
 func healthcheck() int {
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8000"
+		port = strconv.Itoa(goandbypasscloudflare.DefaultPort)
 	}
 	url := "http://127.0.0.1:" + port + "/health"
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)

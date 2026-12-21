@@ -40,7 +40,7 @@ Best values are verified minima from the recorded sample. Idle resources were sa
 git clone https://github.com/athuld/GoAndBypassCloudflare.git
 cd GoAndBypassCloudflare
 docker compose up -d --build
-curl http://localhost:8000/health
+curl http://localhost:8191/health
 ```
 
 ### Docker
@@ -48,18 +48,18 @@ curl http://localhost:8000/health
 ```bash
 docker build -t goandbypasscloudflare .
 docker run -d --name goandbypasscloudflare \
-  -p 8000:8000 --shm-size=2g \
+  -p 8191:8191 --shm-size=2g \
   goandbypasscloudflare --browsers 3
 ```
 
-The image bundles Camoufox and runs headless as a non-root user. It listens on `PORT` (default `8000`). Override `CAMOUFOX_VERSION` or `CAMOUFOX_URL` at build time to pin a different Camoufox build.
+The image bundles Camoufox and runs headless as a non-root user. It listens on `PORT` (default `8191`). Override `CAMOUFOX_VERSION` or `CAMOUFOX_URL` at build time to pin a different Camoufox build.
 
 ### Try it
 
 FlareSolverr-compatible request:
 
 ```bash
-curl -X POST http://localhost:8000/v1 \
+curl -X POST http://localhost:8191/v1 \
   -H 'Content-Type: application/json' \
   -d '{"cmd":"request.get","url":"https://protected-site.com"}'
 ```
@@ -67,13 +67,13 @@ curl -X POST http://localhost:8000/v1 \
 Rendered HTML (CloudflareBypassForScraping-compatible):
 
 ```bash
-curl "http://localhost:8000/html?url=https://protected-site.com"
+curl "http://localhost:8191/html?url=https://protected-site.com"
 ```
 
 Mirror a request through a cleared browser session:
 
 ```bash
-curl http://localhost:8000/api/data -H "x-hostname: example.com"
+curl http://localhost:8191/api/data -H "x-hostname: example.com"
 ```
 
 ### Local binary
@@ -98,7 +98,7 @@ CAMOUFOX_DIR="$HOME/.cache/camoufox" \
 
 ### FlareSolverr
 
-GoAndBypassCloudflare is a drop-in replacement for FlareSolverr's `/v1` API. Point existing FlareSolverr clients at `http://localhost:8000`.
+GoAndBypassCloudflare is a drop-in replacement for FlareSolverr's `/v1` API. Point existing FlareSolverr clients at `http://localhost:8191`.
 
 | Endpoint | Description |
 | --- | --- |
@@ -150,7 +150,7 @@ func main() {
 	cfg.BrowserCount = 3
 	cfg.CacheEnabled = true
 
-	if err := goandbypasscloudflare.Start(context.Background(), cfg, "0.0.0.0:8000"); err != nil {
+	if err := goandbypasscloudflare.Start(context.Background(), cfg, "0.0.0.0:8191"); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -177,7 +177,23 @@ tok, err := b.GetTurnstileToken(ctx, goandbypasscloudflare.TurnstileRequest{
 }, 0)
 ```
 
-`NewDefaultServer(cfg)` returns a `Server` without starting it; call `srv.Start(ctx, addr)` or mount `srv.Handler()`. Complete examples are in [examples/server](examples/server/main.go) and [examples/library](examples/library/main.go).
+`NewDefaultServer(cfg)` returns a `Server` without starting it; call `srv.Start(ctx, addr)` or mount `srv.Handler()`. Passing an empty address to `Start` or `Server.Start` listens on `0.0.0.0:8191` (`DefaultListenAddr`). Complete examples are in [examples/server](examples/server/main.go) and [examples/library](examples/library/main.go).
+
+Every HTTP endpoint also has an exported request/response struct and typed `Client` method:
+
+```go
+client := goandbypasscloudflare.NewClient(goandbypasscloudflare.DefaultBaseURL, "")
+
+health, err := client.Health(ctx)
+cookies, err := client.Cookies(ctx, goandbypasscloudflare.CookiesRequest{URL: "https://example.com"})
+html, err := client.HTML(ctx, goandbypasscloudflare.HTMLRequest{URL: "https://example.com"})
+raw, err := client.Fetch(ctx, goandbypasscloudflare.FetchRequest{URL: "https://example.com/file.pdf"})
+token, err := client.Turnstile(ctx, goandbypasscloudflare.TurnstileRequest{URL: "https://example.com", SiteKey: "0x4AAAAAA..."})
+flare, err := client.RequestGet(ctx, goandbypasscloudflare.FlareRequest{URL: "https://example.com"})
+mirrored, err := client.Mirror(ctx, goandbypasscloudflare.MirrorInput{Hostname: "example.com", Path: "/api/data"})
+```
+
+Methods cover `Health`, `Index`, `Cookies`, `HTML`, `Fetch`, `Turnstile`, `TurnstileGet`, `Browsers`, `CacheStats`, `ClearCache`, `Flare`, `CreateSession`, `ListSessions`, `DestroySession`, `RequestGet`, `RequestPost`, `Mirror`, `OpenAPI`, `Docs` and `Redoc`. API failures return `*APIError` with validation details or the FlareSolverr response attached. See [docs/USAGE.md](docs/USAGE.md#typed-http-client).
 
 ## Configuration
 
@@ -186,7 +202,7 @@ CLI flags:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--host` | `0.0.0.0` | Listen address |
-| `--port` | `$PORT` / `8000` | Listen port |
+| `--port` | `$PORT` / `8191` | Listen port |
 | `--browsers` | `$CF_BROWSERS` / `3` | Reused browsers in the pool |
 | `--headless` | `$CF_HEADLESS` / `false` | Run browsers without a window |
 | `--enable-cache` | `$CF_CACHE_ENABLED` / `true` | Cookie, response and mirror-session cache plus HTTP fast path; set `--enable-cache=false` or `CF_CACHE_ENABLED=false` to disable |

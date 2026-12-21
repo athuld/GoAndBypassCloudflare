@@ -18,8 +18,20 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if cfg.host != "0.0.0.0" || cfg.port != 9123 || cfg.workers != 1 || cfg.logLevel != "info" || cfg.browsers != 5 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if cfg.headless || !cfg.enableCache || cfg.authToken != "" {
+	if !cfg.headless || !cfg.enableCache || cfg.authToken != "" {
 		t.Fatalf("unexpected default toggles: %+v", cfg)
+	}
+}
+
+func TestParseFlagsHeadlessCannotEnableGUI(t *testing.T) {
+	t.Setenv("CF_HEADLESS", "")
+	cfg, err := parseFlags([]string{"--headless=false"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_HEADLESS") != "true" {
+		t.Fatalf("CF_HEADLESS should stay enabled, got %q", os.Getenv("CF_HEADLESS"))
 	}
 }
 

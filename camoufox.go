@@ -244,7 +244,7 @@ func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, stri
 	proc := firefox.New()
 	if err := proc.Start(firefox.Config{
 		BinaryPath: bin,
-		Headless:   cfg.Headless,
+		Headless:   true,
 		ProfileDir: profile,
 	}); err != nil {
 		return nil, "", fmt.Errorf("start camoufox: %w", err)

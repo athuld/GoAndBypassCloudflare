@@ -29,7 +29,7 @@ go build -o goandbypasscloudflare ./cmd/goandbypasscloudflare
 ./goandbypasscloudflare --browsers 3
 ```
 
-`--headless` runs the browser without a window (Cloudflare may detect headless mode), caching (cookies, HTML/body responses, mirror sessions and the HTTP fast path) is enabled by default and can be disabled with `--enable-cache=false` or `CF_CACHE_ENABLED=false`, and `--auth-token` requires the token on every request. Camoufox is the default and auto-detected; set `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` to pick a specific binary. Chromium is available as an explicit override via `CF_BROWSER_PATH`.
+Browsers always run headless, so no display server is required (the `--headless` flag and `CF_HEADLESS` are accepted for compatibility); caching (cookies, HTML/body responses, mirror sessions and the HTTP fast path) is enabled by default and can be disabled with `--enable-cache=false` or `CF_CACHE_ENABLED=false`, and `--auth-token` requires the token on every request. Camoufox is the default and auto-detected; set `CAMOUFOX_BINARY_PATH` or `CF_BROWSER_PATH` to pick a specific binary. Chromium is available as an explicit override via `CF_BROWSER_PATH`.
 
 ### Docker with Camoufox
 

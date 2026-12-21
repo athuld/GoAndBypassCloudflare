@@ -91,7 +91,7 @@ go build -o goandbypasscloudflare ./cmd/goandbypasscloudflare
 ./goandbypasscloudflare --browsers 3
 ```
 
-Leave `--headless` off when running locally with a display for better stealth. Docker runs headless by default.
+Browsers always run headless, so no display server is required for the CLI, server or Go package.
 
 To use a locally cached Camoufox build with Compose:
 
@@ -210,7 +210,7 @@ CLI flags:
 | `--host` | `0.0.0.0` | Listen address |
 | `--port` | `$PORT` / `8191` | Listen port |
 | `--browsers` | `$CF_BROWSERS` / `3` | Reused browsers in the pool |
-| `--headless` | `$CF_HEADLESS` / `false` | Run browsers without a window |
+| `--headless` | always on | Browsers always run headless; flag accepted for compatibility |
 | `--enable-cache` | `$CF_CACHE_ENABLED` / `true` | Cookie, response and mirror-session cache plus HTTP fast path; set `--enable-cache=false` or `CF_CACHE_ENABLED=false` to disable |
 | `--auth-token` | `$CF_AUTH_TOKEN` | Require `x-auth-token` on every request except `/health` |
 | `--log-level` | `$CF_LOG_LEVEL` / `info` | `debug`, `info`, `warn` or `error` |

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const Version = "3.0.0"
+const Version = "3.0.1"
 
 // Config controls the browser pool, cache, relay and mirror behaviour. Zero values
 // are not valid; start from DefaultConfig and override what you need.
@@ -29,6 +29,7 @@ type Config struct {
 	HTMLSettleMax    time.Duration
 	JobTimeout       time.Duration
 	BrowserCount     int
+	// Headless is retained for source compatibility; browsers always run headless.
 	Headless         bool
 	BrowserPath      string
 	BrowserNoSandbox bool
@@ -65,7 +66,7 @@ func DefaultConfig() Config {
 		HTMLSettleMax:    time.Duration(envFloat("CF_HTML_SETTLE_MAX", 1.2) * float64(time.Second)),
 		JobTimeout:       time.Duration(envFloat("CF_JOB_TIMEOUT", 120) * float64(time.Second)),
 		BrowserCount:     envInt("CF_BROWSERS", 3),
-		Headless:         envBool("CF_HEADLESS", false),
+		Headless:         true,
 		BrowserPath:      envStr("CF_BROWSER_PATH", ""),
 		BrowserNoSandbox: envBool("CF_BROWSER_NO_SANDBOX", false),
 		BrowserMaxJobs:   envInt("CF_BROWSER_MAX_JOBS", 200),

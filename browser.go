@@ -94,8 +94,10 @@ type Browser struct {
 	suspended bool
 }
 
-// LaunchBrowser starts a browser with a fresh temporary profile.
+// LaunchBrowser starts a browser with a fresh temporary profile. Browsers
+// always launch headless so library users never open a GUI window.
 func LaunchBrowser(ctx context.Context, cfg Config) (*Browser, error) {
+	cfg.Headless = true
 	b, err := launchBrowserOnce(ctx, cfg, "")
 	if err != nil {
 		return nil, err

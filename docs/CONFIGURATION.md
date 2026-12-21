@@ -73,7 +73,7 @@ Default logs are minimal human-readable lines on stderr, one per event (for exam
 | `CAMOU_CONFIG` / `CAMOU_CONFIG_1` | embedded Linux profile | JSON overrides merged over the embedded Camoufox fingerprint profile (navigator, screen, fonts, voices, WebGL). Set either variable to override individual fields. |
 | `CAMOU_PREFS` / `CAMOU_PREFS_1` | embedded profile | JSON Firefox prefs merged into the generated `user.js`; defaults cover privacy, proxy and WebGL settings. |
 | `FONTCONFIG_FILE` | bundled fonts config | Override the fontconfig file. Otherwise one is generated from Camoufox's bundled fonts when available. |
-| `CF_HEADLESS` | `false` (`true` in Docker) | Run headless. Same as `--headless`. |
+| `CF_HEADLESS` | always on | Ignored; browsers always run headless (kept for compatibility). |
 | `CF_LOCALE` | `en-US` | Browser `--lang`/`Accept-Language` and the `Accept-Language` used by mirroring. |
 | `CF_HTML_SETTLE_POLL` | `0.1` | Seconds between HTML snapshots while `/html` waits for the DOM to stabilise. |
 | `CF_HTML_SETTLE_STABLE_ROUNDS` | `2` | Equal-length snapshots in a row required before returning. Set to `0` to disable settling. |

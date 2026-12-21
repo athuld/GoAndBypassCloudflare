@@ -2,7 +2,7 @@
   <img src="docs/assets/goandbypasscloudflare-banner.png" alt="GoAndBypassCloudflare banner" width="100%">
 </p>
 
-# GoAndBypassCloudflare
+<h1 align="center">GoAndBypassCloudflare</h1>
 
 GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) and includes the mirroring API from [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping). It solves Cloudflare challenges in a reused pool of Camoufox browsers (with an optional Chromium override) and exposes everything through an HTTP API and an importable Go package.
 

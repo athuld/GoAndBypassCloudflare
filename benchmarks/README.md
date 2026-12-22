@@ -15,10 +15,10 @@ successful responses. A tool with no verified response has no timing.
 
 - Three URLs: NopeCHA's Cloudflare demo, 1337x and EZTV.
 - Two rounds in reverse tool order. Each round sends one first request and two repeats per URL.
-- The default workload uses the same `/v1` `request.get` payload without a named session, with
-  `maxTimeout: 30000`. Byparr 2.1.0 expects `max_timeout` in seconds and ignores `maxTimeout`,
-  so the runner also sends that field to Byparr to enforce the same 30s budget. Byparr's wall
-  time can still include roughly 2s of per-request browser startup outside its timer.
+- The default workload uses the same `/v1` `request.get` payload without a named session,
+  with `maxTimeout: 30000`, for every product. Byparr 3.1.1 accepts the FlareSolverr
+  `maxTimeout` field directly; it launches a browser per request, so its wall time includes
+  browser startup outside its request timer.
 - GoAndBypassCloudflare's cache is cleared with `POST /cache/clear` before each target. Its
   browser pool is already warm, so a first request measures an empty clearance cache, not
   container or browser startup. TRAWL's Redis domain cache is cleared with `FLUSHDB`.
@@ -73,11 +73,11 @@ CPU includes failed work; memory peaks cover the entire default workload. Best C
 response and memory peaks can belong to different requests.
 
 Idle windows are sampled for 10 seconds after each fresh application container is ready and
-its browser pool is warm, before any target traffic. Idle reports include CPU percentage of one
+any resident browser pool is warm, before any target traffic. Idle reports include CPU percentage of one
 core, total CPU time, peak idle working and total memory, median process/thread/FD counts and
 OOM kills. TRAWL's idle totals include Redis. FlareSolverr starts its browser lazily on the
-first request, so its idle window measures only its API process; TRAWL, Byparr and
-GoAndBypassCloudflare keep their browsers resident.
+first request and Byparr launches one per request, so their idle windows normally measure
+only their API processes; TRAWL and GoAndBypassCloudflare keep their browsers resident.
 
 Challenge difficulty, fingerprints, IP reputation, network and host load vary. Best times are
 not typical latency or guarantees. Zero observed OOM kills does not establish memory safety
@@ -93,7 +93,7 @@ python3 benchmarks/run.py
 ```
 
 The runner builds `goandbypasscloudflare:benchmark` from the local `Dockerfile`, pulls any
-missing competitor images automatically using pinned multi-architecture OCI index digests, and
+missing reference images automatically using pinned multi-architecture OCI index digests, and
 runs two rounds of the three-site workload with named sessions for GoAndBypassCloudflare, TRAWL
 and FlareSolverr. While it runs it shows a live single-screen terminal dashboard with the
 current service, round, target, request attempt, elapsed time and progress bars for the overall

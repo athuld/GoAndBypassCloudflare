@@ -57,7 +57,7 @@ func DefaultConfig() Config {
 		IPCheckURL:       envStr("CF_IP_CHECK_URL", "https://api.ipify.org"),
 		IPCheckTimeout:   time.Duration(envFloat("CF_IP_CHECK_TIMEOUT", 10) * float64(time.Second)),
 		ChallengeTimeout: time.Duration(envFloat("CF_CHALLENGE_TIMEOUT", 30) * float64(time.Second)),
-		ChallengePoll:    time.Duration(envFloat("CHALLENGE_POLL_SECONDS", 0.25) * float64(time.Second)),
+		ChallengePoll:    time.Duration(envFloat("CHALLENGE_POLL_SECONDS", 0.1) * float64(time.Second)),
 		TurnstileTimeout: time.Duration(envFloat("CF_TURNSTILE_TIMEOUT", 30) * float64(time.Second)),
 		TurnstilePoll:    time.Duration(envFloat("CF_TURNSTILE_POLL", 0.2) * float64(time.Second)),
 		ClickCooldown:    time.Duration(CLICK_COOLDOWN_SECONDS * float64(time.Second)),

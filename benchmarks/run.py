@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 # Multi-architecture OCI index digests: Docker resolves the native platform on amd64/arm64.
 TRAWL_REFERENCE = "ghcr.io/germondai/trawl@sha256:75f2a84f57b366666cfa27b641927308312c8348f7b7531ca17cfe7c20e0f6d9"
 FLARESOLVERR_REFERENCE = "ghcr.io/flaresolverr/flaresolverr@sha256:c80ae007ce2ccdcd217a12426e4f039ef763ff90738c808d38810c3e59323767"
-BYPARR_REFERENCE = "ghcr.io/thephaseless/byparr@sha256:01a46a2865d9a6db5eb8ead04ec0dd33b8fbe233e8565ae70b50d4cc0af4cfb0"
+BYPARR_REFERENCE = "ghcr.io/thephaseless/byparr@sha256:c66fa161187b8fa527bfad7eefa2647ea1c553f77df68cbffd6fe83366d1787b"
 PRODUCT_ORDER = ["goandbypasscloudflare", "trawl", "flaresolverr", "byparr"]
 PRODUCT_NAMES = {
     "goandbypasscloudflare": "GoAndBypassCloudflare",
@@ -204,10 +204,6 @@ def request_payload(target, product, timeout_ms, session=None):
     payload = {"cmd": "request.get", "url": target["url"], "maxTimeout": timeout_ms}
     if session:
         payload["session"] = session
-    if product == "byparr":
-        # Byparr 2.1.0 declares max_timeout (seconds) without a camelCase alias,
-        # so maxTimeout alone is ignored and falls back to its 60s default.
-        payload["max_timeout"] = max(1, (timeout_ms + 999) // 1000)
     return payload
 
 
@@ -509,7 +505,7 @@ def main():
             "trawlProfile": {"pool": 1, "headful": 0, "blockAds": False,
                              "contentProcesses": 1, "hardwareConcurrency": 4, "cache": "Redis"},
             "flaresolverrProfile": "published defaults",
-            "byparrProfile": "published defaults; max_timeout seconds alias also supplied for v2.1.0",
+            "byparrProfile": "published defaults",
             "cache": "GoAndBypassCloudflare POST /cache/clear and TRAWL Redis FLUSHDB before each site; "
                      "FlareSolverr and Byparr reuse a fresh container per round",
             "cpuAndMemoryScope": "Application container; TRAWL Redis costs are also recorded separately "

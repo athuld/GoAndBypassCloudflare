@@ -51,12 +51,15 @@ func hasCloudflareChallengeScript(html string) bool {
 	return false
 }
 
-func isChallengeDocument(title, html string) bool {
+func isChallengeTitle(title string) bool {
 	if cfChallengeTitleRe.MatchString(strings.TrimSpace(title)) {
 		return true
 	}
-	lowerTitle := strings.ToLower(strings.TrimSpace(title))
-	if strings.HasPrefix(lowerTitle, "access denied") {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "access denied")
+}
+
+func isChallengeDocument(title, html string) bool {
+	if isChallengeTitle(title) {
 		return true
 	}
 	body := activeChallengeHTML(html)
@@ -97,11 +100,7 @@ type ChallengeResult struct {
 
 // IsBypassed checks whether the current document is past the challenge and not a block page.
 func IsBypassed(ctx context.Context, p *Page) bool {
-	title, err := p.Title(ctx)
-	if err != nil {
-		return false
-	}
-	html, err := p.HTML(ctx)
+	title, html, _, err := p.ContentState(ctx)
 	if err != nil {
 		return false
 	}
@@ -210,12 +209,11 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 		logf = func(string, ...any) {}
 	}
 	cfDetected := false
-	status := p.NavigationStatus(ctx)
-	if status == 0 {
-		status = 200
+	status := 0
+	title, html, navStatus, err := p.ContentState(ctx)
+	if navStatus != 0 {
+		status = navStatus
 	}
-	title, _ := p.Title(ctx)
-	html, err := p.HTML(ctx)
 	if err != nil {
 		// The document can be briefly unreadable while a JS redirect or
 		// challenge commit is in progress. Poll briefly before giving up.
@@ -225,13 +223,18 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 			case <-ctx.Done():
 			case <-time.After(100 * time.Millisecond):
 			}
-			title, _ = p.Title(ctx)
-			html, err = p.HTML(ctx)
+			title, html, navStatus, err = p.ContentState(ctx)
+			if navStatus != 0 {
+				status = navStatus
+			}
 		}
-		if err != nil {
-			logf("Could not read page content: %s", safeErrorForLog(err))
-			return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
-		}
+	}
+	if status == 0 {
+		status = 200
+	}
+	if err != nil {
+		logf("Could not read page content: %s", safeErrorForLog(err))
+		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
 	}
 	if !isChallengeDocument(title, html) {
 		if challengeArtifacts(html) {
@@ -256,53 +259,69 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 	deadline := time.Now().Add(cfg.ChallengeTimeout)
 	poll := cfg.ChallengePoll
 	if poll <= 0 {
-		poll = 250 * time.Millisecond
+		poll = 100 * time.Millisecond
 	}
-	var nextClick, clearanceAt time.Time
+	var nextClick, clearanceAt, nextClearanceCheck time.Time
 	recovered := false
 	grace := 5 * time.Second
 	if cfg.ChallengeTimeout > 0 && cfg.ChallengeTimeout < grace {
 		grace = cfg.ChallengeTimeout
 	}
 	for {
-		if IsBypassed(ctx, p) {
-			waitForClearanceCookie(ctx, p, rawURL, grace)
-			st := p.NavigationStatus(ctx)
-			if st == 0 {
-				st = status
+		// While the challenge title is active, skip serializing the full DOM on
+		// every poll. The markup check only matters once the title changes or is
+		// absent (for example a challenge without a Cloudflare title).
+		title, titleErr := p.Title(ctx)
+		if titleErr == nil && !isChallengeTitle(title) {
+			fullTitle, html, navStatus, err := p.ContentState(ctx)
+			if err == nil {
+				if navStatus != 0 {
+					status = navStatus
+				}
+				if !isChallengeDocument(fullTitle, html) {
+					waitForClearanceCookie(ctx, p, rawURL, grace)
+					st := navStatus
+					if st == 0 {
+						st = status
+					}
+					logf("Cloudflare challenge cleared")
+					return ChallengeResult{Success: true, CFDetected: true, Status: st}
+				}
 			}
-			logf("Cloudflare challenge cleared")
-			return ChallengeResult{Success: true, CFDetected: true, Status: st}
 		}
 		now := time.Now()
 		if !now.Before(deadline) {
 			break
 		}
-		if hasClearanceCookie(p, rawURL) {
-			if clearanceAt.IsZero() {
-				clearanceAt = now
+		if !now.Before(nextClearanceCheck) {
+			nextClearanceCheck = now.Add(500 * time.Millisecond)
+			if hasClearanceCookie(p, rawURL) {
+				if clearanceAt.IsZero() {
+					clearanceAt = now
+				}
+				if !recovered && now.Sub(clearanceAt) >= 5*time.Second {
+					recovered = true
+					logf("Cloudflare clearance present but challenge remains; retrying navigation")
+					var navErr error
+					if reload != nil {
+						navErr = reload(ctx)
+					} else {
+						navErr = p.Navigate(ctx, rawURL, 30*time.Second)
+					}
+					if navErr != nil {
+						logf("Recovery navigation failed for %s: %s", sanitizeURLForLog(rawURL), safeErrorForLog(navErr))
+					}
+					nextClick = time.Time{}
+					clearanceAt = now
+					nextClearanceCheck = time.Time{}
+					if nd := now.Add(5 * time.Second); deadline.Before(nd) {
+						deadline = nd
+					}
+					continue
+				}
+			} else {
+				clearanceAt = time.Time{}
 			}
-			if !recovered && now.Sub(clearanceAt) >= 5*time.Second {
-				recovered = true
-				logf("Cloudflare clearance present but challenge remains; retrying navigation")
-				var navErr error
-				if reload != nil {
-					navErr = reload(ctx)
-				} else {
-					navErr = p.Navigate(ctx, rawURL, 30*time.Second)
-				}
-				if navErr != nil {
-					logf("Recovery navigation failed for %s: %s", sanitizeURLForLog(rawURL), safeErrorForLog(navErr))
-				}
-				nextClick = time.Time{}
-				clearanceAt = now
-				if nd := now.Add(5 * time.Second); deadline.Before(nd) {
-					deadline = nd
-				}
-				continue
-			}
-		} else {
-			clearanceAt = time.Time{}
 		}
 		if !now.Before(nextClick) && p.ClickTurnstile(ctx) {
 			logf("Turnstile checkbox clicked")

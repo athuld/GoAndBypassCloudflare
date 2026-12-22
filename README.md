@@ -19,16 +19,18 @@ GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github
 
 ## Benchmarks
 
-Same `/v1` `request.get` workload against TRAWL, FlareSolverr and Byparr on three Cloudflare-protected pages: two rounds, one first request and two repeats per page per round, warm browser, cleared target cache and a 30s timeout. Measured **2026-12-20**.
+Same `/v1` `request.get` workload against TRAWL, FlareSolverr and Byparr on three Cloudflare-protected pages: two rounds, one first request and two repeats per page per round, warm browser, cleared target cache and a 30s timeout. Measured **2026-12-22**.
 
 | Tool | Verified | Best first | Best repeat | Default CPU (all / matched) | Peak working RAM | Idle CPU | Idle working RAM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **GoAndBypassCloudflare** | 18/18 | **4.5–5.9s** | **23–38ms** | **41.9s / 18.0s** | **787 MiB** | **0.01%** | 346 MiB |
-| TRAWL economy | 18/18 | 5.6–9.3s | 0.3–0.8s | 56.1s / 22.9s | 1013 MiB | 2.33% | 407 MiB |
-| FlareSolverr | 18/18 | 11.9–13.3s | 11.9–12.3s | 314.8s / 117.8s | 911 MiB | 0.02% | 40 MiB* |
-| Byparr | 6/18 | 16.8–20.6s | 6.8–51.1s | 741.4s / 141.2s | 2605 MiB | 75.18% | 813 MiB |
+| **GoAndBypassCloudflare** | 18/18 | **4.9–7.9s** | **34–39ms** | **51.3s / 51.3s** | **800 MiB** | **0.01%** | 364 MiB |
+| TRAWL economy (v2.0.1) | 18/18 | 8.5–13.7s | 369ms–1.1s | 88.4s / 88.4s | 1215 MiB | 2.65% | 660 MiB |
+| FlareSolverr (v3.5.2) | 18/18 | 12.6–14.2s | 12.6–13.2s | 367.0s / 367.0s | 929 MiB | 0.01% | 59 MiB* |
+| Byparr (v3.1.1) | 18/18 | 10.1–15.3s | 9.8–16.2s | 475.1s / 475.1s | 1170 MiB | 0.23% | 117 MiB* |
 
-Best values are verified minima from the recorded sample. Idle resources were sampled for 10s after each fresh container became ready and its browser pool was warm, before target traffic. GoAndBypassCloudflare parks its browser pool while idle. TRAWL totals include Redis. \*FlareSolverr starts its browser lazily on the first request, so its idle figures cover only the API process.
+Compared images: TRAWL `ghcr.io/germondai/trawl:2.0.1`, FlareSolverr `ghcr.io/flaresolverr/flaresolverr:v3.5.2`, Byparr `ghcr.io/thephaseless/byparr:v3.1.1`, pinned by digest for reproducible runs.
+
+Best values are verified minima from the recorded sample. Idle resources were sampled for 10s after each fresh container became ready and any resident browser pool was warm, before target traffic. GoAndBypassCloudflare parks its browser pool while idle. TRAWL totals include Redis. \*FlareSolverr starts its browser lazily on the first request and Byparr launches one per request, so their idle figures cover only the API process.
 
 [Full results, medians and per-site timings](benchmarks/RESULTS.md) · [Method and reproduction](benchmarks/README.md) · [Numeric data](benchmarks/results/latest.json). Results vary by site, IP, host load and challenge.
 

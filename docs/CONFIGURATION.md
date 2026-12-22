@@ -45,7 +45,7 @@ These environment variables apply to FlareSolverr `POST /v1` requests that do no
 | `CF_BROWSER_MAX_JOBS` | `200` | Recycle a browser after this many jobs. |
 | `CF_JOB_TIMEOUT` | `120` | Seconds one request may hold a browser. On timeout the browser is replaced. |
 | `CF_CHALLENGE_TIMEOUT` | `30` | Seconds to poll/click a Cloudflare challenge before giving up. |
-| `CHALLENGE_POLL_SECONDS` | `0.25` | Seconds between challenge state checks. |
+| `CHALLENGE_POLL_SECONDS` | `0.1` | Seconds between challenge title checks and click attempts during an active challenge. DOM verification runs once the challenge title clears. |
 | `CF_TURNSTILE_TIMEOUT` | `30` | Seconds to wait for a Turnstile token. |
 | `CF_TURNSTILE_POLL` | `0.2` | Seconds between Turnstile status checks. |
 | `CF_MIRROR_MAX_RETRIES` | `2` | Extra attempts after a mirrored request gets a 403 or a network error. |

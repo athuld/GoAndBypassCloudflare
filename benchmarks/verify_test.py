@@ -77,16 +77,17 @@ class ContentVerification(unittest.TestCase):
         html = '<title>Catalog item</title><form id="challenge-form">Checking your browser</form>'
         self.assertFalse(verify(self.target, 200, self.response(html=html)))
 
-    def test_byparr_receives_seconds_timeout_alias_without_changing_other_payloads(self):
-        payload = request_payload(self.target, "byparr", 30000, session="named")
-        self.assertEqual(payload["maxTimeout"], 30000)
-        self.assertEqual(payload["max_timeout"], 30)
-        self.assertEqual(payload["session"], "named")
-        self.assertEqual(request_payload(self.target, "byparr", 1500)["max_timeout"], 2)
-        for product in ["goandbypasscloudflare", "trawl", "flaresolverr"]:
-            other = request_payload(self.target, product, 30000)
-            self.assertEqual(other, {"cmd": "request.get", "url": self.target["url"],
-                                     "maxTimeout": 30000})
+    def test_all_products_receive_same_flaresolverr_payload(self):
+        expected = {"cmd": "request.get", "url": self.target["url"], "maxTimeout": 30000}
+        for product in ["goandbypasscloudflare", "trawl", "flaresolverr", "byparr"]:
+            with self.subTest(product=product):
+                payload = request_payload(self.target, product, 30000)
+                self.assertEqual(payload, expected)
+                self.assertNotIn("max_timeout", payload)
+        self.assertEqual(
+            request_payload(self.target, "byparr", 30000, session="named"),
+            {**expected, "session": "named"},
+        )
 
     def test_selected_product_does_not_require_unselected_competitor_images(self):
         inspected = []

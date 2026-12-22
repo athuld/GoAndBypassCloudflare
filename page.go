@@ -446,6 +446,25 @@ func (p *Page) URL(ctx context.Context) (string, error) {
 	return p.EvalString(ctx, "location.href")
 }
 
+// ContentState returns the title, document markup and navigation status in a
+// single evaluation. Challenge polling uses it to avoid three round-trips per
+// poll while a page is actively solving.
+func (p *Page) ContentState(ctx context.Context) (title, html string, status int, err error) {
+	raw, err := p.Eval(ctx, `(()=>{const e=performance.getEntriesByType('navigation')[0];return {title:document.title,html:document.documentElement?document.documentElement.outerHTML:'',status:e&&e.responseStatus?e.responseStatus:0}})()`)
+	if err != nil {
+		return "", "", 0, err
+	}
+	var state struct {
+		Title  string `json:"title"`
+		HTML   string `json:"html"`
+		Status int    `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return "", "", 0, err
+	}
+	return state.Title, state.HTML, state.Status, nil
+}
+
 // Title returns the current document title.
 func (p *Page) Title(ctx context.Context) (string, error) {
 	return p.EvalString(ctx, "document.title")

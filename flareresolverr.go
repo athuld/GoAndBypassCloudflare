@@ -299,7 +299,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 			return writeFlareError(c, start, "Request parameter 'url' is mandatory in 'request.post' command.")
 		}
 	}
-	if !IsSafeURL(req.URL) {
+	if !s.isSafeURL(req.URL) {
 		return writeFlareError(c, start, msgUnsafeURL)
 	}
 	method := "GET"

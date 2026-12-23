@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -60,16 +61,18 @@ type Server struct {
 	logger       *slog.Logger
 	openapi      []byte
 	flares       *flareStore
+	ssrfAllow    []netip.Prefix
 }
 
 // NewServer creates an HTTP server around the supplied backends.
 func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server {
 	s := &Server{
-		cfg:      cfg,
-		bypasser: bypasser,
-		mirror:   mirror,
-		logger:   resolveLogger(cfg),
-		flares:   newFlareStore(),
+		cfg:       cfg,
+		bypasser:  bypasser,
+		mirror:    mirror,
+		logger:    resolveLogger(cfg),
+		flares:    newFlareStore(),
+		ssrfAllow: parseTrustedCIDRs(cfg.SSRFAllowCIDRs),
 	}
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = ""
@@ -379,7 +382,11 @@ type commonQuery struct {
 	bypassCache bool
 }
 
-func parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery, bool) {
+func (s *Server) isSafeURL(rawURL string) bool {
+	return isSafeURL(rawURL, s.ssrfAllow)
+}
+
+func (s *Server) parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery, bool) {
 	q := commonQuery{url: c.Query("url"), proxy: c.Query("proxy")}
 	if checkRetries {
 		retries, ok := parseRetries(c.Query("retries"))
@@ -402,7 +409,7 @@ func parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery, bool) {
 			_ = detail(c, http.StatusBadRequest, msgMissingURL)
 			return q, false
 		}
-		if !IsSafeURL(q.url) {
+		if !s.isSafeURL(q.url) {
 			_ = detail(c, http.StatusBadRequest, msgUnsafeURL)
 			return q, false
 		}
@@ -419,7 +426,7 @@ func (s *Server) handleHealth(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleCookies(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c, true)
+	q, ok := s.parseCommonQuery(c, true)
 	if !ok {
 		return nil
 	}
@@ -447,7 +454,7 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 }
 
 func (s *Server) handleHTML(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c, true)
+	q, ok := s.parseCommonQuery(c, true)
 	if !ok {
 		return nil
 	}
@@ -489,7 +496,7 @@ func httpContentType(ct string) string {
 }
 
 func (s *Server) handleFetch(c *fiber.Ctx) error {
-	q, ok := parseCommonQuery(c, false)
+	q, ok := s.parseCommonQuery(c, false)
 	if !ok {
 		return nil
 	}
@@ -563,7 +570,7 @@ func (s *Server) handleTurnstileGet(c *fiber.Ctx) error {
 	if strings.TrimSpace(sitekey) == "" {
 		return detail(c, http.StatusBadRequest, "sitekey parameter is required")
 	}
-	if !IsSafeURL(urlParam) {
+	if !s.isSafeURL(urlParam) {
 		return detail(c, http.StatusBadRequest, msgUnsafeURL)
 	}
 	if proxy != "" && !validProxy(proxy) {
@@ -655,7 +662,7 @@ func (s *Server) handleTurnstilePost(c *fiber.Ctx) error {
 		return s.mirrorFromRoute(c)
 	}
 	req := TurnstileRequest{URL: p.URL, SiteKey: p.SiteKey, Action: p.Action, CData: p.CData, PageData: p.PageData, Proxy: p.Proxy}
-	if !IsSafeURL(req.URL) {
+	if !s.isSafeURL(req.URL) {
 		return detail(c, http.StatusBadRequest, msgUnsafeURL)
 	}
 	return s.solveTurnstile(c, req)
@@ -722,7 +729,7 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 	if hostname == "" {
 		return detail(c, http.StatusBadRequest, msgMirrorHostname)
 	}
-	if !IsSafeURL("https://" + hostname) {
+	if !s.isSafeURL("https://" + hostname) {
 		return detail(c, http.StatusBadRequest, msgMirrorUnsafe)
 	}
 	if proxy != "" && !validProxy(proxy) {

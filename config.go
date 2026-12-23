@@ -45,6 +45,7 @@ type Config struct {
 	LogLevel         string
 	Logger           *slog.Logger
 	TLSProfile       string
+	SSRFAllowCIDRs []string
 }
 
 // DefaultConfig reads CF_* environment variables and applies defaults.
@@ -80,7 +81,19 @@ func DefaultConfig() Config {
 		DownloadTimeout:  60 * time.Second,
 		LogLevel:         envStr("CF_LOG_LEVEL", "info"),
 		TLSProfile:       envStr("CF_TLS_PROFILE", ""),
+		SSRFAllowCIDRs:   envList("CF_SSRF_ALLOW_CIDRS"),
 	}
+}
+
+func envList(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func envStr(key, def string) string {

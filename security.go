@@ -33,9 +33,18 @@ var blockedPrefixes = []netip.Prefix{
 }
 
 func ipBlocked(addr netip.Addr) bool {
+	return ipBlockedWithAllowlist(addr, nil)
+}
+
+func ipBlockedWithAllowlist(addr netip.Addr, allow []netip.Prefix) bool {
 	addr = addr.Unmap().WithZone("")
 	if !addr.IsValid() {
 		return true
+	}
+	for _, p := range allow {
+		if p.Contains(addr) {
+			return false
+		}
 	}
 	for _, p := range blockedPrefixes {
 		if p.Contains(addr) {
@@ -43,6 +52,25 @@ func ipBlocked(addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// parseTrustedCIDRs parses comma-separated CIDRs; invalid entries are ignored.
+func parseTrustedCIDRs(entries []string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, entry := range entries {
+		for _, raw := range strings.Split(entry, ",") {
+			raw = strings.TrimSpace(raw)
+			if raw == "" {
+				continue
+			}
+			p, err := netip.ParsePrefix(raw)
+			if err != nil {
+				continue
+			}
+			out = append(out, p.Masked())
+		}
+	}
+	return out
 }
 
 // parseIPLiteral understands dotted, integer, hex and octal IPv4 forms plus IPv6.
@@ -105,6 +133,10 @@ func parseLegacyIPv4(h string) netip.Addr {
 // IsSafeURL reports whether a URL targets a public host. It fails closed on
 // unparseable URLs, blocked IP literals and DNS failures.
 func IsSafeURL(rawURL string) bool {
+	return isSafeURL(rawURL, nil)
+}
+
+func isSafeURL(rawURL string, allow []netip.Prefix) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return false
@@ -117,7 +149,7 @@ func IsSafeURL(rawURL string) bool {
 		return false
 	}
 	if addr, ok := parseIPLiteral(host); ok {
-		return !ipBlocked(addr)
+		return !ipBlockedWithAllowlist(addr, allow)
 	}
 	ips, err := net.LookupIP(host)
 	if err != nil || len(ips) == 0 {
@@ -125,7 +157,7 @@ func IsSafeURL(rawURL string) bool {
 	}
 	for _, ip := range ips {
 		addr, ok := netip.AddrFromSlice(ip)
-		if !ok || ipBlocked(addr) {
+		if !ok || ipBlockedWithAllowlist(addr, allow) {
 			return false
 		}
 	}

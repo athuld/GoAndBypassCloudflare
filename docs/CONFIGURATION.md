@@ -2,6 +2,22 @@
 
 Every variable is optional and falls back to the default shown. `DefaultConfig()` reads these, and the CLI applies its flags by setting the matching environment variables.
 
+## SSRF / trusted local CIDRs
+
+URL validation runs on every request target and mirror hostname. It blocks loopback, private, link-local, documentation, multicast and other reserved ranges, including `198.18.0.0/15` (used by sing-box/OpenWrt Podkop FakeIP DNS). If your local resolver intentionally returns synthetic or private addresses for real public hosts, allow only the exact trusted ranges:
+
+| Variable | Default | Description |
+|---|---|---|
+| `CF_SSRF_ALLOW_CIDRS` | unset (fail-closed) | Comma-separated CIDRs that override the default SSRF blocklist. Invalid entries are ignored. The `file:` scheme stays blocked even if all addresses are allowed. |
+
+For example, with OpenWrt Podkop/sing-box FakeIP DNS:
+
+```bash
+export CF_SSRF_ALLOW_CIDRS=198.18.0.0/15,192.168.31.0/24
+```
+
+All DNS addresses returned for a hostname must be inside trusted CIDRs (or outside blocked ranges). Only add ranges controlled by your own router/network: allowing private ranges weakens SSRF protection, so keep the HTTP API on a trusted network and configure `CF_AUTH_TOKEN` if it is reachable by others. This setting does not change proxy or browser behavior; it only permits the target validation to pass.
+
 ## Authentication
 
 | Variable | Default | Description |

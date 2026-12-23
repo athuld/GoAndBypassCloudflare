@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -676,5 +677,86 @@ func TestNewDefaultServerAndTopLevelStartErrors(t *testing.T) {
 	cancel()
 	if err := Start(ctx, cfg, "127.0.0.1:0"); err == nil {
 		t.Fatal("top-level Start should fail without browser binary")
+	}
+}
+
+func TestSSRFAllowCIDRsOnEndpoints(t *testing.T) {
+	t.Setenv("CF_SSRF_ALLOW_CIDRS", "198.18.0.0/15, 192.168.31.0/24")
+	cfg := DefaultConfig()
+	cfg.CacheEnabled = false
+	bypass := &fakeBypass{
+		cookiesResp: &BrowserData{Cookies: map[string]string{}, UserAgent: "UA"},
+		htmlResp:    &BrowserData{HTML: "<html>ok</html>", URL: "https://198.18.1.20/", UserAgent: "UA"},
+		fetchResp:   &BrowserData{Body: []byte("ok"), StatusCode: 200, ContentType: "text/plain", URL: "https://198.18.1.20/", UserAgent: "UA"},
+		tsResp:      &TurnstileToken{Token: "tok", UserAgent: "UA"},
+	}
+	mirror := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("mirrored")}}
+	app := NewServer(cfg, bypass, mirror).Handler()
+
+	allowedURLs := []string{"https://198.18.1.20/", "https://192.168.31.5/"}
+	for _, raw := range allowedURLs {
+		escaped := url.QueryEscape(raw)
+		for _, endpoint := range []string{"/cookies", "/html", "/fetch"} {
+			resp := doReq(app, http.MethodGet, endpoint+"?url="+escaped, nil, nil)
+			data, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s allowed URL %s: status=%d body=%q", endpoint, raw, resp.StatusCode, data)
+			}
+		}
+		resp := doReq(app, http.MethodGet, "/turnstile?url="+escaped+"&sitekey=k", nil, nil)
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET /turnstile allowed URL %s: status=%d", raw, resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
+	for _, raw := range []string{"https://192.168.32.5/", "https://203.0.113.5/", "https://127.0.0.1/"} {
+		escaped := url.QueryEscape(raw)
+		resp := doReq(app, http.MethodGet, "/cookies?url="+escaped, nil, nil)
+		if resp.StatusCode != 400 || jsonBody(t, resp)["detail"] != msgUnsafeURL {
+			t.Fatalf("disallowed URL %s should be rejected: %d", raw, resp.StatusCode)
+		}
+	}
+	// Mirroring uses the same allowlist for x-hostname.
+	resp := doReq(app, http.MethodGet, "/some/path", nil, map[string]string{"x-hostname": "198.18.1.20"})
+	if resp.StatusCode != 200 || len(mirror.inputs) != 1 {
+		t.Fatalf("allowed mirror hostname failed: status=%d inputs=%d", resp.StatusCode, len(mirror.inputs))
+	}
+	resp.Body.Close()
+	resp = doReq(app, http.MethodGet, "/some/path", nil, map[string]string{"x-hostname": "192.168.32.5"})
+	if resp.StatusCode != 400 || jsonBody(t, resp)["detail"] != msgMirrorUnsafe {
+		t.Fatalf("disallowed mirror hostname should be rejected: %d", resp.StatusCode)
+	}
+	// POST /turnstile validation uses the same check.
+	payload := []byte(`{"url":"https://192.168.31.5/","sitekey":"k"}`)
+	resp = doReq(app, http.MethodPost, "/turnstile", payload, map[string]string{"Content-Type": "application/json"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("POST /turnstile allowed URL: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	payload = []byte(`{"url":"https://192.168.32.5/","sitekey":"k"}`)
+	resp = doReq(app, http.MethodPost, "/turnstile", payload, map[string]string{"Content-Type": "application/json"})
+	if resp.StatusCode != 400 || jsonBody(t, resp)["detail"] != msgUnsafeURL {
+		t.Fatalf("POST /turnstile disallowed URL: %d", resp.StatusCode)
+	}
+
+	// FlareSolverr /v1 validates against the same server allowlist.
+	fb := &fakeFlareBypass{}
+	flareApp := NewServer(cfg, fb, &fakeMirror{}).Handler()
+	status, body := postV1(t, flareApp, map[string]any{"cmd": "request.get", "url": "https://198.18.1.20/"})
+	if status != 200 || body["status"] != "ok" || len(fb.opts) != 1 {
+		t.Fatalf("FlareSolverr allowed URL failed: status=%d body=%v opts=%d", status, body, len(fb.opts))
+	}
+	status, body = postV1(t, flareApp, map[string]any{"cmd": "request.get", "url": "https://192.168.32.5/"})
+	if status != 500 || !strings.Contains(body["message"].(string), msgUnsafeURL) {
+		t.Fatalf("FlareSolverr disallowed URL should fail: status=%d body=%v", status, body)
+	}
+
+	// Empty allowlist keeps default rejection of FakeIP/private targets.
+	t.Setenv("CF_SSRF_ALLOW_CIDRS", "")
+	defaultApp := NewServer(DefaultConfig(), &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{}, UserAgent: "UA"}}, &fakeMirror{}).Handler()
+	resp = doReq(defaultApp, http.MethodGet, "/cookies?url="+url.QueryEscape("https://198.18.1.20/"), nil, nil)
+	if resp.StatusCode != 400 || jsonBody(t, resp)["detail"] != msgUnsafeURL {
+		t.Fatalf("default config should reject FakeIP URL: %d", resp.StatusCode)
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const Version = "3.0.3"
+const Version = "3.0.4-ssrf.1"
 
 // Config controls the browser pool, cache, relay and mirror behaviour. Zero values
 // are not valid; start from DefaultConfig and override what you need.
@@ -45,7 +45,7 @@ type Config struct {
 	LogLevel         string
 	Logger           *slog.Logger
 	TLSProfile       string
-	SSRFAllowCIDRs []string
+	SSRFAllowCIDRs   []string
 }
 
 // DefaultConfig reads CF_* environment variables and applies defaults.

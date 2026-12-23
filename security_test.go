@@ -55,6 +55,59 @@ func TestParseIPLiteralAndBlocking(t *testing.T) {
 	}
 }
 
+func TestTrustedCIDRAllowlist(t *testing.T) {
+	entries := parseTrustedCIDRs([]string{
+		"198.18.0.0/15, 192.168.31.0/24",
+		" fd00::/8 ",
+		"bad-cidr",
+		"10.0.0.0/33",
+		"",
+	})
+	if len(entries) != 3 {
+		t.Fatalf("parseTrustedCIDRs = %v, want 3 valid entries", entries)
+	}
+	fakeIP := parseTrustedCIDRs([]string{"198.18.0.0/15"})
+	if IsSafeURL("https://198.18.1.10/") {
+		t.Fatal("FakeIP range must remain blocked without allowlist")
+	}
+	if !isSafeURL("https://198.18.1.10/", fakeIP) {
+		t.Fatal("FakeIP range should be allowed by explicit CIDR")
+	}
+	lan := parseTrustedCIDRs([]string{"192.168.31.0/24"})
+	if !isSafeURL("https://192.168.31.5/", lan) {
+		t.Fatal("allowed LAN target rejected")
+	}
+	if isSafeURL("https://192.168.32.5/", lan) {
+		t.Fatal("LAN target outside allowlist accepted")
+	}
+	loopback := parseTrustedCIDRs([]string{"127.0.0.0/8"})
+	if !isSafeURL("http://127.0.0.1/", loopback) {
+		t.Fatal("explicit loopback allowlist not honored")
+	}
+	if isSafeURL("http://127.0.0.1/", nil) {
+		t.Fatal("loopback allowed without allowlist")
+	}
+	// Exercise the DNS-resolution path (localhost resolves to loopback).
+	local := parseTrustedCIDRs([]string{"127.0.0.0/8", "::1/128"})
+	if !isSafeURL("http://localhost/", local) {
+		t.Fatal("localhost should pass when all resolved loopback addresses are allowlisted")
+	}
+	if isSafeURL("http://localhost/", nil) {
+		t.Fatal("localhost should be blocked without allowlist")
+	}
+	all := parseTrustedCIDRs([]string{"0.0.0.0/0", "::/0"})
+	if isSafeURL("file:///etc/passwd", all) {
+		t.Fatal("file scheme must stay blocked even with broad allowlist")
+	}
+	v6 := parseTrustedCIDRs([]string{"fd00::/8"})
+	if !isSafeURL("https://[fd00::1]/", v6) {
+		t.Fatal("IPv6 allowlist not honored")
+	}
+	if !ipBlockedWithAllowlist(netip.MustParseAddr("198.18.2.3"), nil) || ipBlockedWithAllowlist(netip.MustParseAddr("198.18.2.3"), fakeIP) {
+		t.Fatal("ipBlockedWithAllowlist mismatch")
+	}
+}
+
 func TestURLAndProxyHelpers(t *testing.T) {
 	if IsSafeURL("http://[::]/") || IsSafeURL("http://[fe80::1%25eth0]/") {
 		t.Fatal("unsafe IPv6 forms allowed")

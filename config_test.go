@@ -88,6 +88,18 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	}
 }
 
+func TestDefaultConfigSSRFAllowCIDRList(t *testing.T) {
+	t.Setenv("CF_SSRF_ALLOW_CIDRS", "")
+	if got := DefaultConfig().SSRFAllowCIDRs; len(got) != 0 {
+		t.Fatalf("default SSRF allowlist = %v, want empty", got)
+	}
+	t.Setenv("CF_SSRF_ALLOW_CIDRS", "198.18.0.0/15, 192.168.31.0/24, ,")
+	got := DefaultConfig().SSRFAllowCIDRs
+	if len(got) != 2 || got[0] != "198.18.0.0/15" || got[1] != "192.168.31.0/24" {
+		t.Fatalf("SSRF allowlist env parsing = %v", got)
+	}
+}
+
 func TestConfigEnvHelpersAndHeaderProfiles(t *testing.T) {
 	t.Setenv("GABCF_TEST_STR", "")
 	if got := envStr("GABCF_TEST_STR", "fallback"); got != "fallback" {

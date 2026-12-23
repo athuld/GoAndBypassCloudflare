@@ -83,6 +83,7 @@ Default logs are minimal human-readable lines on stderr, one per event (for exam
 | Variable | Default | Description |
 |---|---|---|
 | `CF_BROWSER_PATH` | auto-detect | Explicit browser executable. Takes precedence over everything else. |
+| `CF_BROWSER_STARTUP_TIMEOUT` | `45` | Seconds to wait for browser startup (Camoufox `Browser.enable` or Chromium DevTools). A timed-out Camoufox launch is killed and retried once. Increase on slow or loaded hosts, for example `CF_BROWSER_STARTUP_TIMEOUT=120`. |
 | `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` | unset | Camoufox executable override. Selected before cache auto-detection. |
 | `CAMOUFOX_CACHE_DIR` | platform cache (`~/.cache/camoufox` on Linux) | Camoufox build directory. When set, only this directory is checked for Camoufox builds. |
 | `CAMOUFOX_INSTALL_DIR` | unset | Additional directory checked for Camoufox executables. `/opt/camoufox` is always checked. |
@@ -97,6 +98,8 @@ Default logs are minimal human-readable lines on stderr, one per event (for exam
 | `CF_FETCH_MAX_BYTES` | `52428800` | Largest response `/fetch` returns (50 MB). |
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
 | `PORT` | `8191` | Port for the server and the CLI default / Compose healthcheck. |
+
+If Camoufox takes longer than the default startup window (for example on a busy or low-resource host, or after resuming a VM/container), raise `CF_BROWSER_STARTUP_TIMEOUT` (for example `CF_BROWSER_STARTUP_TIMEOUT=120`). A timed-out launch is cleaned up and retried once with the same timeout.
 
 Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the Camoufox cache. Camoufox is the default engine.
 

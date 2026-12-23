@@ -19,6 +19,15 @@ const (
 	browserKindChromium = "chromium"
 )
 
+const defaultBrowserStartupTimeout = 45 * time.Second
+
+func browserStartupTimeout(cfg Config) time.Duration {
+	if cfg.BrowserStartupTimeout > 0 {
+		return cfg.BrowserStartupTimeout
+	}
+	return defaultBrowserStartupTimeout
+}
+
 // FindBrowser resolves the browser executable and its kind. Camoufox is the
 // default; an explicit path selects Chromium or another override.
 func FindBrowser(explicit string) (string, string, error) {
@@ -150,7 +159,7 @@ func launchBrowserOnce(ctx context.Context, cfg Config, uaOverride string) (*Bro
 		close(b.exitCh)
 	}()
 
-	wsURL, err := waitDevTools(ctx, profile, b.exitCh, 30*time.Second)
+	wsURL, err := waitDevTools(ctx, profile, b.exitCh, browserStartupTimeout(cfg))
 	if err != nil {
 		b.Quit()
 		return nil, err
@@ -176,11 +185,46 @@ func launchBrowserOnce(ctx context.Context, cfg Config, uaOverride string) (*Bro
 }
 
 func launchCamoufoxBrowser(ctx context.Context, cfg Config, bin string) (*Browser, error) {
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b, err := launchCamoufoxBrowserOnce(ctx, cfg, bin)
+		if err == nil {
+			return b, nil
+		}
+		lastErr = err
+		if attempt == 2 || ctx.Err() != nil || !retryableCamoufoxLaunchError(err) {
+			break
+		}
+		resolveLogger(cfg).Warn("camoufox launch failed; retrying", "attempt", attempt, "error", safeErrorForLog(err))
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
+func retryableCamoufoxLaunchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "enable camoufox browser domain") ||
+		strings.Contains(msg, "connect camoufox cdp bridge") ||
+		strings.Contains(msg, "camoufox bridge did not start") ||
+		strings.Contains(msg, "start camoufox")
+}
+
+func launchCamoufoxBrowserOnce(ctx context.Context, cfg Config, bin string) (*Browser, error) {
 	profile, err := os.MkdirTemp("", "cfb-camoufox-*")
 	if err != nil {
 		return nil, err
 	}
-	br, wsURL, err := startCamoufoxBridge(bin, profile, cfg)
+	br, wsURL, err := startCamoufoxBridge(ctx, bin, profile, cfg)
 	if err != nil {
 		os.RemoveAll(profile)
 		return nil, err
@@ -206,7 +250,7 @@ func launchCamoufoxBrowser(ctx context.Context, cfg Config, bin string) (*Browse
 	}
 	if err := conn.Call("", "Browser.getVersion", nil, &ver); err != nil {
 		b.Quit()
-		return nil, err
+		return nil, fmt.Errorf("get camoufox version: %w", err)
 	}
 	b.UA = ver.UserAgent
 	return b, nil

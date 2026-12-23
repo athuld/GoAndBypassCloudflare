@@ -293,3 +293,54 @@ func TestLaunchBrowserGetVersionErrorAndCamoufoxFailure(t *testing.T) {
 		t.Fatal("fake camoufox binary should fail to launch")
 	}
 }
+
+func TestCamoufoxEnableTimeoutRetriesAndCleansUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake browser requires a Unix shell")
+	}
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "attempts")
+	bin := writeExecutable(t, dir, "camoufox-bin", "#!/bin/sh\necho x >> '"+marker+"'\nexec sleep 10\n")
+	cfg := DefaultConfig()
+	cfg.BrowserPath = bin
+	cfg.BrowserStartupTimeout = 50 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := LaunchBrowser(ctx, cfg)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "enable camoufox browser domain") || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("expected enable timeout, got %v", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("timed-out launch cleanup blocked for %v", elapsed)
+	}
+	raw, readErr := os.ReadFile(marker)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if attempts := strings.Count(string(raw), "x"); attempts != 2 {
+		t.Fatalf("launch attempts = %d, want 2", attempts)
+	}
+}
+
+func TestRetryableCamoufoxLaunchError(t *testing.T) {
+	if retryableCamoufoxLaunchError(nil) {
+		t.Fatal("nil error should not be retryable")
+	}
+	for _, msg := range []string{
+		"enable camoufox browser domain: call Browser.enable: context deadline exceeded",
+		"connect camoufox cdp bridge: dial failed",
+		"camoufox bridge did not start: timeout",
+		"start camoufox: fork failed",
+	} {
+		if !retryableCamoufoxLaunchError(errors.New(msg)) {
+			t.Errorf("expected retryable: %q", msg)
+		}
+	}
+	for _, msg := range []string{"write camoufox startup prefs: denied", "browser not found", "other"} {
+		if retryableCamoufoxLaunchError(errors.New(msg)) {
+			t.Errorf("expected non-retryable: %q", msg)
+		}
+	}
+}

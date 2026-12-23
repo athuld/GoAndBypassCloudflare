@@ -229,7 +229,10 @@ func chunkString(value string, size int) []string {
 	return out
 }
 
-func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, string, error) {
+func startCamoufoxBridge(ctx context.Context, bin, profile string, cfg Config) (*camoufoxBridge, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	port, err := freeTCPPort()
 	if err != nil {
 		return nil, "", fmt.Errorf("allocate camoufox bridge port: %w", err)
@@ -294,8 +297,8 @@ func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, stri
 			{"name": "media.peerconnection.ice.proxy_only_if_behind_proxy", "value": true},
 		},
 	})
-	if _, err := be.Call("", "Browser.enable", enableParams); err != nil {
-		_ = proc.Stop()
+	if _, err := callCamoufoxEnable(ctx, be, browserStartupTimeout(cfg), enableParams); err != nil {
+		abortCamoufoxStart(proc, be)
 		return nil, "", fmt.Errorf("enable camoufox browser domain: %w", err)
 	}
 
@@ -315,6 +318,48 @@ func startCamoufoxBridge(bin, profile string, cfg Config) (*camoufoxBridge, stri
 		return nil, "", fmt.Errorf("camoufox bridge did not start: %w", err)
 	}
 	return state, server.BrowserWSURL(), nil
+}
+
+type contextBackend interface {
+	CallWithContext(ctx context.Context, sessionID, method string, params json.RawMessage) (json.RawMessage, error)
+}
+
+func callCamoufoxEnable(ctx context.Context, be backend.Backend, timeout time.Duration, params json.RawMessage) (json.RawMessage, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if caller, ok := be.(contextBackend); ok {
+		return caller.CallWithContext(callCtx, "", "Browser.enable", params)
+	}
+	return be.Call("", "Browser.enable", params)
+}
+
+func abortCamoufoxStart(proc *firefox.Process, be backend.Backend) {
+	_ = be.Close()
+	if proc == nil {
+		return
+	}
+	if pid := proc.PID(); pid > 0 {
+		terminateProcessTree(pid)
+	}
+	_ = proc.Stop()
+}
+
+func terminateProcessTree(pid int) {
+	if pid <= 1 {
+		return
+	}
+	children := processChildren()
+	stack := []int{pid}
+	var order []int
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		order = append(order, cur)
+		stack = append(stack, children[cur]...)
+	}
+	for i := len(order) - 1; i >= 0; i-- {
+		_ = terminateProcess(order[i])
+	}
 }
 
 func (c *camoufoxBridge) installEventTracking(be backend.Backend) {

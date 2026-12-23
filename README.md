@@ -220,7 +220,7 @@ CLI flags:
 
 Browser selection order: `CF_BROWSER_PATH`, then `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE`, then `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR` and the Camoufox cache directory. Camoufox is the default; mirroring automatically uses the matching Firefox TLS profile, or the Chrome profile when Chromium is selected. `CF_TLS_PROFILE` overrides the preset.
 
-Environment variables, caching, proxies, timeouts and other options are documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md). If your local DNS returns FakeIP/private addresses (for example OpenWrt Podkop/sing-box `198.18.0.0/15`), allow only those trusted CIDRs with `CF_SSRF_ALLOW_CIDRS`; the default remains fail-closed.
+Environment variables, caching, proxies, timeouts and other options are documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md). If your local DNS returns FakeIP/private addresses (for example OpenWrt Podkop/sing-box `198.18.0.0/15`), allow only those trusted CIDRs with `CF_SSRF_ALLOW_CIDRS`; the default remains fail-closed. If Camoufox startup is slow on a loaded host, increase `CF_BROWSER_STARTUP_TIMEOUT` (for example `120`).
 
 ## Logging and tests
 

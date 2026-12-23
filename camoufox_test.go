@@ -504,6 +504,36 @@ func TestCamoufoxBridgeLifecycleAndLogFilter(t *testing.T) {
 	silenceFoxbridgeLogs()
 }
 
+type camoContextBackend struct {
+	*camoTestBackend
+	used        bool
+	method      string
+	hasDeadline bool
+}
+
+func (b *camoContextBackend) CallWithContext(ctx context.Context, sessionID, method string, params json.RawMessage) (json.RawMessage, error) {
+	b.used = true
+	b.method = method
+	_, b.hasDeadline = ctx.Deadline()
+	return json.RawMessage(`{"enabled":true}`), nil
+}
+
+func TestCallCamoufoxEnableContextAndFallback(t *testing.T) {
+	be := &camoTestBackend{}
+	if _, err := callCamoufoxEnable(context.Background(), be, time.Second, json.RawMessage(`{"x":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	calls := be.recorded()
+	if len(calls) != 1 || calls[0].method != "Browser.enable" {
+		t.Fatalf("fallback enable calls = %+v", calls)
+	}
+	ctxBe := &camoContextBackend{camoTestBackend: &camoTestBackend{}}
+	raw, err := callCamoufoxEnable(context.Background(), ctxBe, time.Second, json.RawMessage(`{}`))
+	if err != nil || string(raw) != `{"enabled":true}` || !ctxBe.used || !ctxBe.hasDeadline || ctxBe.method != "Browser.enable" {
+		t.Fatalf("CallWithContext backend = %s err=%v used=%v deadline=%v method=%q", raw, err, ctxBe.used, ctxBe.hasDeadline, ctxBe.method)
+	}
+}
+
 func TestCamoufoxTimeoutContextsPreserved(t *testing.T) {
 	// Verify context errors are returned before any backend call.
 	be := &camoTestBackend{}

@@ -56,6 +56,7 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	t.Setenv("CF_BROWSER_PATH", "/tmp/fake-browser")
 	t.Setenv("CF_BROWSER_NO_SANDBOX", "on")
 	t.Setenv("CF_BROWSER_MAX_JOBS", "42")
+	t.Setenv("CF_BROWSER_STARTUP_TIMEOUT", "12.5")
 	t.Setenv("CF_FETCH_MAX_BYTES", "12345")
 	t.Setenv("CF_MIRROR_MAX_RETRIES", "4")
 	t.Setenv("CF_MIRROR_RETRY_DELAY", "0.75")
@@ -77,7 +78,7 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	if cfg.HTMLSettleRounds != 4 || cfg.HTMLSettleMax != 2500*time.Millisecond || cfg.JobTimeout != 90*time.Second || cfg.BrowserCount != 5 {
 		t.Fatalf("settle/pool overrides not applied: %+v", cfg)
 	}
-	if cfg.BrowserPath != "/tmp/fake-browser" || !cfg.BrowserNoSandbox || cfg.BrowserMaxJobs != 42 || cfg.FetchMaxBytes != 12345 {
+	if cfg.BrowserPath != "/tmp/fake-browser" || !cfg.BrowserNoSandbox || cfg.BrowserMaxJobs != 42 || cfg.BrowserStartupTimeout != 12500*time.Millisecond || cfg.FetchMaxBytes != 12345 {
 		t.Fatalf("browser overrides not applied: %+v", cfg)
 	}
 	if cfg.MirrorMaxRetries != 4 || cfg.MirrorRetryDelay != 750*time.Millisecond || cfg.MaxSessions != 64 || cfg.Locale != "de-DE" {
@@ -85,6 +86,13 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	}
 	if cfg.AuthToken != "secret-token" || cfg.LogLevel != "debug" || cfg.TLSProfile != "chrome-latest" || !cfg.Headless {
 		t.Fatalf("misc overrides not applied: %+v", cfg)
+	}
+}
+
+func TestDefaultConfigBrowserStartupTimeout(t *testing.T) {
+	t.Setenv("CF_BROWSER_STARTUP_TIMEOUT", "")
+	if got := DefaultConfig().BrowserStartupTimeout; got != 45*time.Second {
+		t.Fatalf("default browser startup timeout = %s, want 45s", got)
 	}
 }
 

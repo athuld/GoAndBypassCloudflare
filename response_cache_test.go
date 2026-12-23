@@ -61,3 +61,58 @@ func TestResponseCacheTTLAndMaxBytes(t *testing.T) {
 		t.Fatal("expected oversized entry to be skipped")
 	}
 }
+
+func TestResponseCacheMethodsAndDefaults(t *testing.T) {
+	var nilCache *ResponseCache
+	if nilCache.Get("k") != nil || nilCache.Len() != 0 {
+		t.Fatal("nil cache get/len failed")
+	}
+	nilCache.Set("k", &BrowserData{HTML: "x"}, 0)
+	nilCache.Delete("k")
+	nilCache.ClearExpired()
+	nilCache.Clear()
+
+	c := NewResponseCache(0, 0, 0)
+	if c.ttl != 29*time.Minute || c.maxEntries != 512 || c.maxBytes != 64<<20 {
+		t.Fatalf("defaults = ttl:%v entries:%d bytes:%d", c.ttl, c.maxEntries, c.maxBytes)
+	}
+	if responseDataSize(nil) != 0 {
+		t.Fatal("nil data size should be 0")
+	}
+	if responseDataSize(&BrowserData{Cookies: map[string]string{"a": "b"}}) == 0 {
+		t.Fatal("cookie data size should be nonzero")
+	}
+	if cloneBrowserData(nil) != nil {
+		t.Fatal("nil clone should be nil")
+	}
+	orig := &BrowserData{HTML: "h", Body: []byte("body"), Cookies: map[string]string{"a": "1"}}
+	clone := cloneBrowserData(orig)
+	clone.Body[0] = 'X'
+	clone.Cookies["a"] = "2"
+	if string(orig.Body) != "body" || orig.Cookies["a"] != "1" {
+		t.Fatal("clone aliases original")
+	}
+
+	c.Set("nil-value", nil, 0)
+	c.Set("k", &BrowserData{HTML: "one"}, time.Minute)
+	c.Set("k", &BrowserData{HTML: "two"}, time.Minute) // overwrite existing key
+	if got := c.Get("k"); got == nil || got.HTML != "two" || c.Len() != 1 {
+		t.Fatalf("overwrite failed: %+v len=%d", got, c.Len())
+	}
+	c.Set("short", &BrowserData{HTML: "s"}, time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	c.ClearExpired()
+	if c.Len() != 1 || c.Get("short") != nil || c.Get("k") == nil {
+		t.Fatalf("ClearExpired mismatch: len=%d", c.Len())
+	}
+	c.Delete("missing")
+	c.Delete("k")
+	if c.Len() != 0 {
+		t.Fatalf("Delete failed: len=%d", c.Len())
+	}
+	c.Set("a", &BrowserData{HTML: "a"}, time.Minute)
+	c.Clear()
+	if c.Len() != 0 {
+		t.Fatalf("Clear failed: len=%d", c.Len())
+	}
+}

@@ -2,7 +2,11 @@ package main
 
 import (
 	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +113,62 @@ func TestParseFlagsOverridesAndRejectsZeroBrowsers(t *testing.T) {
 		if _, err := parseFlags(args, io.Discard); err == nil {
 			t.Errorf("parseFlags(%v) should fail", args)
 		}
+	}
+}
+
+func TestCLILogLevelEnvHelpersAndHealthcheck(t *testing.T) {
+	for raw, want := range map[string]slog.Level{
+		"debug": slog.LevelDebug, "DEBUG": slog.LevelDebug, "warn": slog.LevelWarn,
+		"warning": slog.LevelWarn, "error": slog.LevelError, "info": slog.LevelInfo, "": slog.LevelInfo,
+	} {
+		if got := cliLogLevel(raw); got != want {
+			t.Errorf("cliLogLevel(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	t.Setenv("GABCF_INT", "")
+	if got := envIntOr("GABCF_INT", 5); got != 5 {
+		t.Fatalf("envIntOr default = %d", got)
+	}
+	t.Setenv("GABCF_INT", "bad")
+	if got := envIntOr("GABCF_INT", 5); got != 5 {
+		t.Fatalf("envIntOr invalid = %d", got)
+	}
+	t.Setenv("GABCF_INT", "8")
+	if got := envIntOr("GABCF_INT", 5); got != 8 {
+		t.Fatalf("envIntOr set = %d", got)
+	}
+	for raw, want := range map[string]bool{"": true, "true": true, "1": true, "yes": true, "on": true, "false": false, "0": false} {
+		t.Setenv("GABCF_BOOL", raw)
+		if got := envBoolOr("GABCF_BOOL", true); got != want {
+			t.Errorf("envBoolOr(%q) = %v, want %v", raw, got, want)
+		}
+	}
+
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	t.Setenv("PORT", port)
+	if code := healthcheck(); code != 0 {
+		t.Fatalf("healthcheck ok = %d", code)
+	}
+	if code := run([]string{"healthcheck"}); code != 0 {
+		t.Fatalf("run healthcheck ok = %d", code)
+	}
+	status = http.StatusInternalServerError
+	if code := healthcheck(); code != 1 {
+		t.Fatalf("healthcheck 500 = %d", code)
+	}
+	srv.Close()
+	if code := healthcheck(); code != 1 {
+		t.Fatalf("healthcheck closed = %d", code)
+	}
+	if code := run([]string{"--browsers", "0"}); code != 2 {
+		t.Fatalf("run invalid flags = %d", code)
 	}
 }

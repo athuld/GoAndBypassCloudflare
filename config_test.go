@@ -37,3 +37,114 @@ func TestDefaultConfigCacheEnabledByDefault(t *testing.T) {
 		t.Fatal("CF_CACHE_ENABLED=false should disable cache")
 	}
 }
+
+func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
+	t.Setenv("CF_CACHE_ENABLED", "false")
+	t.Setenv("CF_COOKIE_TTL_MINUTES", "12.5")
+	t.Setenv("CF_IP_CHECK_ENABLED", "yes")
+	t.Setenv("CF_IP_CHECK_URL", "https://ip.example.test")
+	t.Setenv("CF_IP_CHECK_TIMEOUT", "3.5")
+	t.Setenv("CF_CHALLENGE_TIMEOUT", "7")
+	t.Setenv("CHALLENGE_POLL_SECONDS", "0.05")
+	t.Setenv("CF_TURNSTILE_TIMEOUT", "15")
+	t.Setenv("CF_TURNSTILE_POLL", "0.5")
+	t.Setenv("CF_HTML_SETTLE_POLL", "0.2")
+	t.Setenv("CF_HTML_SETTLE_STABLE_ROUNDS", "4")
+	t.Setenv("CF_HTML_SETTLE_MAX", "2.5")
+	t.Setenv("CF_JOB_TIMEOUT", "90")
+	t.Setenv("CF_BROWSERS", "5")
+	t.Setenv("CF_BROWSER_PATH", "/tmp/fake-browser")
+	t.Setenv("CF_BROWSER_NO_SANDBOX", "on")
+	t.Setenv("CF_BROWSER_MAX_JOBS", "42")
+	t.Setenv("CF_FETCH_MAX_BYTES", "12345")
+	t.Setenv("CF_MIRROR_MAX_RETRIES", "4")
+	t.Setenv("CF_MIRROR_RETRY_DELAY", "0.75")
+	t.Setenv("CF_MAX_SESSIONS", "64")
+	t.Setenv("CF_LOCALE", "de-DE")
+	t.Setenv("CF_AUTH_TOKEN", "secret-token")
+	t.Setenv("CF_LOG_LEVEL", "debug")
+	t.Setenv("CF_TLS_PROFILE", "chrome-latest")
+	cfg := DefaultConfig()
+	if cfg.CacheEnabled || cfg.CookieTTL != 750*time.Second || !cfg.IPCheckEnabled || cfg.IPCheckURL != "https://ip.example.test" {
+		t.Fatalf("cache/ip config overrides not applied: %+v", cfg)
+	}
+	if cfg.IPCheckTimeout != 3500*time.Millisecond || cfg.ChallengeTimeout != 7*time.Second || cfg.ChallengePoll != 50*time.Millisecond {
+		t.Fatalf("timeout overrides not applied: %+v", cfg)
+	}
+	if cfg.TurnstileTimeout != 15*time.Second || cfg.TurnstilePoll != 500*time.Millisecond || cfg.HTMLSettlePoll != 200*time.Millisecond {
+		t.Fatalf("poll overrides not applied: %+v", cfg)
+	}
+	if cfg.HTMLSettleRounds != 4 || cfg.HTMLSettleMax != 2500*time.Millisecond || cfg.JobTimeout != 90*time.Second || cfg.BrowserCount != 5 {
+		t.Fatalf("settle/pool overrides not applied: %+v", cfg)
+	}
+	if cfg.BrowserPath != "/tmp/fake-browser" || !cfg.BrowserNoSandbox || cfg.BrowserMaxJobs != 42 || cfg.FetchMaxBytes != 12345 {
+		t.Fatalf("browser overrides not applied: %+v", cfg)
+	}
+	if cfg.MirrorMaxRetries != 4 || cfg.MirrorRetryDelay != 750*time.Millisecond || cfg.MaxSessions != 64 || cfg.Locale != "de-DE" {
+		t.Fatalf("mirror/session overrides not applied: %+v", cfg)
+	}
+	if cfg.AuthToken != "secret-token" || cfg.LogLevel != "debug" || cfg.TLSProfile != "chrome-latest" || !cfg.Headless {
+		t.Fatalf("misc overrides not applied: %+v", cfg)
+	}
+}
+
+func TestConfigEnvHelpersAndHeaderProfiles(t *testing.T) {
+	t.Setenv("GABCF_TEST_STR", "")
+	if got := envStr("GABCF_TEST_STR", "fallback"); got != "fallback" {
+		t.Fatalf("envStr empty = %q", got)
+	}
+	t.Setenv("GABCF_TEST_STR", "value")
+	if got := envStr("GABCF_TEST_STR", "fallback"); got != "value" {
+		t.Fatalf("envStr set = %q", got)
+	}
+	for raw, want := range map[string]bool{"": true, "true": true, "1": true, "YES": true, "on": true, "false": false, "0": false, "no": false, "other": false} {
+		t.Setenv("GABCF_TEST_BOOL", raw)
+		if got := envBool("GABCF_TEST_BOOL", true); got != want {
+			t.Errorf("envBool(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	if got := envFloat("GABCF_MISSING_FLOAT", 1.25); got != 1.25 {
+		t.Fatalf("envFloat default = %v", got)
+	}
+	t.Setenv("GABCF_TEST_FLOAT", "not-a-number")
+	if got := envFloat("GABCF_TEST_FLOAT", 2.5); got != 2.5 {
+		t.Fatalf("envFloat invalid = %v", got)
+	}
+	t.Setenv("GABCF_TEST_FLOAT", "3.5")
+	if got := envFloat("GABCF_TEST_FLOAT", 2.5); got != 3.5 {
+		t.Fatalf("envFloat set = %v", got)
+	}
+	t.Setenv("GABCF_TEST_INT", "bad")
+	if got := envInt("GABCF_TEST_INT", 7); got != 7 {
+		t.Fatalf("envInt invalid = %v", got)
+	}
+	t.Setenv("GABCF_TEST_INT", "9")
+	if got := envInt("GABCF_TEST_INT", 7); got != 9 {
+		t.Fatalf("envInt set = %v", got)
+	}
+	if AcceptLanguage("en-US") != "en-US,en;q=0.9" || AcceptLanguage("de-DE") != "de-DE,de;q=0.9" || AcceptLanguage("fr") != "fr" || AcceptLanguage("") != "" {
+		t.Fatalf("AcceptLanguage mismatch")
+	}
+	chrome := chromeHeaders("de-DE")
+	firefox := firefoxHeaders("de-DE")
+	if len(chrome) == 0 || len(firefox) == 0 {
+		t.Fatal("empty header profile")
+	}
+	hasHeader := func(list [][2]string, key, value string) bool {
+		for _, pair := range list {
+			if pair[0] == key && pair[1] == value {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasHeader(chrome, "Accept-Language", "de-DE,de;q=0.9") || !hasHeader(chrome, "Accept-Encoding", "gzip, deflate, br, zstd") {
+		t.Fatalf("chrome headers mismatch: %v", chrome)
+	}
+	if !hasHeader(firefox, "Sec-Fetch-Dest", "document") || !hasHeader(firefox, "Accept-Language", "de-DE,de;q=0.9") || !hasHeader(firefox, "Priority", "u=0, i") {
+		t.Fatalf("firefox headers mismatch: %v", firefox)
+	}
+	if chromeHeaders("en-US")[0][0] == firefoxHeaders("en-US")[0][0] && chromeHeaders("en-US")[0][1] == firefoxHeaders("en-US")[0][1] {
+		t.Fatal("chrome and firefox Accept headers should differ")
+	}
+}

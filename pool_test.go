@@ -94,6 +94,23 @@ func TestPoolNoBrowserCount(t *testing.T) {
 	}
 }
 
+func TestPoolSizeAndNilLeaseSafety(t *testing.T) {
+	p, err := NewBrowserPool(poolCfg(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Size() != 3 {
+		t.Fatalf("Size = %d, want 3", p.Size())
+	}
+	var nilLease *Lease
+	nilLease.Release(false)
+	nilLease.Release(true)
+	empty := &Lease{pool: p, slot: &poolSlot{}}
+	if empty.Browser() != nil || empty.Alive() {
+		t.Fatal("empty lease should not report a browser")
+	}
+}
+
 func TestPoolStartStatsLeaseAndStop(t *testing.T) {
 	var launches atomic.Int32
 	p, err := NewBrowserPool(poolCfg(2), WithLauncher(func(ctx context.Context) (*Browser, error) {

@@ -33,7 +33,7 @@ var blockedPrefixes = []netip.Prefix{
 }
 
 func ipBlocked(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	if !addr.IsValid() {
 		return true
 	}
@@ -213,7 +213,7 @@ func ErrInvalidProxy(proxy string) error {
 
 func originOf(rawURL string) string {
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host + "/"

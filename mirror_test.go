@@ -359,3 +359,190 @@ func TestMirrorRetries(t *testing.T) {
 		}
 	})
 }
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestMirrorAdditionalScenarios(t *testing.T) {
+	cfg := testMirrorCfg()
+	cfg.MirrorMaxRetries = 2
+
+	t.Run("deterministic error wrappers and releasing doer", func(t *testing.T) {
+		inner := errors.New("bad input")
+		det := &DeterministicError{Err: inner}
+		if det.Error() != "bad input" || det.Unwrap() != inner {
+			t.Fatalf("DeterministicError = %q unwrap=%v", det.Error(), det.Unwrap())
+		}
+		released := 0
+		base := &fakeDoer{}
+		rd := &releasingDoer{mirrorDoer: base, release: func() { released++ }}
+		rd.Close()
+		if base.closed.Load() != 1 || released != 1 {
+			t.Fatalf("releasingDoer Close = closed:%d released:%d", base.closed.Load(), released)
+		}
+		// safeClose recovers panics and does not propagate them.
+		safeClose(panickingDoer{})
+	})
+
+	t.Run("missing hostname is deterministic", func(t *testing.T) {
+		fb := &fakeBypass{}
+		m := newFakeMirror(t, cfg, fb, nil)
+		_, err := m.MirrorRequest(context.Background(), MirrorInput{})
+		if err == nil || !isDeterministicErr(err) || fb.calls != 0 {
+			t.Fatalf("missing hostname err=%v calls=%d", err, fb.calls)
+		}
+	})
+
+	t.Run("cookie errors retry then fail", func(t *testing.T) {
+		fb := &fakeBypass{err: errors.New("temporary cookie failure")}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) {
+			t.Fatal("factory should not be called when cookies fail")
+			return nil, nil
+		})
+		_, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if err == nil || fb.calls != 3 {
+			t.Fatalf("cookie retry err=%v calls=%d", err, fb.calls)
+		}
+	})
+
+	t.Run("nil cookies retry", func(t *testing.T) {
+		fb := &fakeBypass{}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) {
+			t.Fatal("factory should not run for nil cookies")
+			return nil, nil
+		})
+		_, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if err == nil || !strings.Contains(err.Error(), "Failed to get Cloudflare clearance cookies") || fb.calls != 3 {
+			t.Fatalf("nil cookie retry err=%v calls=%d", err, fb.calls)
+		}
+	})
+
+	t.Run("session factory errors retry", func(t *testing.T) {
+		fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		attempts := 0
+		doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+			return &fhttp.Response{StatusCode: 200, Header: fhttp.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		}}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) {
+			attempts++
+			if attempts < 3 {
+				return nil, errors.New("factory failed")
+			}
+			return doer, nil
+		})
+		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if err != nil || resp.StatusCode != 200 || attempts != 3 {
+			t.Fatalf("factory retry err=%v attempts=%d", err, attempts)
+		}
+	})
+
+	t.Run("request construction error is deterministic", func(t *testing.T) {
+		fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		closed := 0
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) {
+			d := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+				t.Fatal("Do should not be called for invalid method")
+				return nil, nil
+			}}
+			return &closeTrackingDoer{fakeDoer: d, onClose: func() { closed++ }}, nil
+		})
+		_, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/", Method: "BAD METHOD"})
+		if err == nil || !isDeterministicErr(err) || closed != 1 {
+			t.Fatalf("invalid method err=%v closed=%d", err, closed)
+		}
+	})
+
+	t.Run("response read errors retry then succeed", func(t *testing.T) {
+		fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		attempts := 0
+		doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+			attempts++
+			if attempts == 1 {
+				return &fhttp.Response{StatusCode: 200, Header: fhttp.Header{}, Body: io.NopCloser(failingReader{})}, nil
+			}
+			return &fhttp.Response{StatusCode: 200, Header: fhttp.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		}}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) { return doer, nil })
+		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if err != nil || resp.StatusCode != 200 || attempts != 2 {
+			t.Fatalf("read retry err=%v attempts=%d", err, attempts)
+		}
+	})
+
+	t.Run("context cancellation stops retry sleep", func(t *testing.T) {
+		fb := &fakeBypass{err: errors.New("temporary")}
+		cfgSlow := cfg
+		cfgSlow.MirrorRetryDelay = time.Second
+		m := newFakeMirror(t, cfgSlow, fb, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := m.MirrorRequest(ctx, MirrorInput{Hostname: "example.com", Path: "/"})
+		if err == nil || time.Since(start) > 500*time.Millisecond {
+			t.Fatalf("canceled retry err=%v duration=%v", err, time.Since(start))
+		}
+	})
+
+	t.Run("negative max retries clamps to zero and final 403 returns", func(t *testing.T) {
+		fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		attempts := 0
+		doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+			attempts++
+			return &fhttp.Response{StatusCode: 403, Header: fhttp.Header{}, Body: io.NopCloser(strings.NewReader("denied"))}, nil
+		}}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) { return doer, nil })
+		neg := -5
+		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/", MaxRetries: &neg})
+		if err != nil || resp.StatusCode != 403 || attempts != 1 {
+			t.Fatalf("negative retries err=%v status=%d attempts=%d", err, resp.StatusCode, attempts)
+		}
+	})
+
+	t.Run("reusing session with cache enabled", func(t *testing.T) {
+		cfgReuse := cfg
+		cfgReuse.CacheEnabled = true
+		cfgReuse.MaxSessions = 1
+		fb := &fakeBypass{enabled: true, cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+			return &fhttp.Response{StatusCode: 200, Header: fhttp.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		}}
+		m := newFakeMirror(t, cfgReuse, fb, func(string) (mirrorDoer, error) { return doer, nil })
+		for i := 0; i < 2; i++ {
+			if _, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.SessionCount() != 1 || doer.closed.Load() != 0 {
+			t.Fatalf("session reuse count=%d closed=%d", m.SessionCount(), doer.closed.Load())
+		}
+		if m.maxSessions() != 1 {
+			t.Fatalf("maxSessions = %d", m.maxSessions())
+		}
+		if m.sleep(context.Background(), time.Millisecond) != true {
+			t.Fatal("sleep should succeed")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if m.sleep(ctx, time.Second) {
+			t.Fatal("sleep should fail on canceled context")
+		}
+	})
+}
+
+type panickingDoer struct{}
+
+func (panickingDoer) Do(*fhttp.Request) (*fhttp.Response, error) { panic("boom") }
+func (panickingDoer) Close()                                     { panic("close boom") }
+
+type closeTrackingDoer struct {
+	*fakeDoer
+	onClose func()
+}
+
+func (d *closeTrackingDoer) Close() {
+	d.fakeDoer.Close()
+	if d.onClose != nil {
+		d.onClose()
+	}
+}

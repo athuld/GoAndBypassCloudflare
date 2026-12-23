@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -581,4 +583,98 @@ func TestHealthEndpointPublic(t *testing.T) {
 		t.Fatalf("browsers should remain protected, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestServerDirectHelpersAndDefaults(t *testing.T) {
+	if got, ok := parseBoolQuery(""); got || !ok {
+		t.Fatal("empty bool query")
+	}
+	for _, raw := range []string{"true", "1", "yes", "on", "TRUE"} {
+		if got, ok := parseBoolQuery(" " + raw + " "); !got || !ok {
+			t.Errorf("parseBoolQuery(%q) = %v, %v", raw, got, ok)
+		}
+	}
+	for _, raw := range []string{"false", "0", "no", "off"} {
+		if got, ok := parseBoolQuery(raw); got || !ok {
+			t.Errorf("parseBoolQuery(%q) = %v, %v", raw, got, ok)
+		}
+	}
+	if _, ok := parseBoolQuery("maybe"); ok {
+		t.Fatal("invalid bool accepted")
+	}
+	for raw, want := range map[string]string{
+		"example.com":               "example.com",
+		"https://example.com/path":  "example.com",
+		"http://example.com:8080/x": "example.com:8080",
+		"https:///only-path":        "only-path",
+		"://bad":                    "://bad",
+	} {
+		if got := normalizeHostname(raw); got != want {
+			t.Errorf("normalizeHostname(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	for raw, want := range map[string]string{
+		"":                      "application/octet-stream",
+		"text/plain":            "text/plain; charset=utf-8",
+		"text/plain; charset=x": "text/plain; charset=x",
+		"application/pdf":       "application/pdf",
+		" text/html ":           "text/html; charset=utf-8",
+	} {
+		if got := httpContentType(raw); got != want {
+			t.Errorf("httpContentType(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	// setRequestLogMeta tolerates nil context.
+	setRequestLogMeta(nil, "request.get", "https://example.com")
+	// CORS echoes Origin when cookies are present and keeps '*' otherwise.
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("ok")}}
+	app := NewServer(DefaultConfig(), &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{}, UserAgent: "ua"}}, m).Handler()
+	resp := doReq(app, http.MethodGet, "/cookies?url=https://example.com", nil, map[string]string{"Origin": "https://client.example", "Cookie": "a=1"})
+	resp.Body.Close()
+	if resp.Header.Get("Access-Control-Allow-Origin") != "https://client.example" || resp.Header.Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("credentialed CORS headers = %v", resp.Header)
+	}
+	resp = doReq(app, http.MethodOptions, "/cookies", nil, map[string]string{
+		"Origin": "https://client.example", "Access-Control-Request-Method": "GET",
+	})
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Access-Control-Allow-Methods") != "GET" {
+		t.Fatalf("preflight without requested headers = %d %v", resp.StatusCode, resp.Header)
+	}
+
+	// Handler error branches for HTML and fetch.
+	f := &fakeBypass{err: errors.New("boom")}
+	app = NewServer(DefaultConfig(), f, &fakeMirror{}).Handler()
+	for _, path := range []string{"/html?url=https://example.com", "/fetch?url=https://example.com"} {
+		resp = doReq(app, http.MethodGet, path, nil, nil)
+		if resp.StatusCode != 500 || jsonBody(t, resp)["detail"] != msgInternalError {
+			t.Fatalf("%s error branch failed: %d", path, resp.StatusCode)
+		}
+	}
+}
+
+func TestNewDefaultServerAndTopLevelStartErrors(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.CacheFile = t.TempDir() + "/cache.json"
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := NewDefaultServer(cfg)
+	if err != nil {
+		t.Fatalf("NewDefaultServer: %v", err)
+	}
+	if !srv.ownsBypasser || srv.Handler() == nil || srv.mirror == nil || srv.flares == nil {
+		t.Fatalf("NewDefaultServer wiring incomplete: %+v", srv)
+	}
+	srv.cleanup()
+	cfg.BrowserCount = 0
+	if _, err := NewDefaultServer(cfg); err == nil {
+		t.Fatal("NewDefaultServer should reject zero browsers")
+	}
+	cfg.BrowserCount = 1
+	cfg.BrowserCount = 1
+	cfg.BrowserPath = filepath.Join(t.TempDir(), "missing-browser")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := Start(ctx, cfg, "127.0.0.1:0"); err == nil {
+		t.Fatal("top-level Start should fail without browser binary")
+	}
 }

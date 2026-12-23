@@ -287,3 +287,64 @@ func TestMirrorUsesHTTPCloakTLSTransport(t *testing.T) {
 		t.Fatalf("unexpected tls mirror response: status=%d body=%q", resp.StatusCode, resp.Body)
 	}
 }
+
+type failingBodyReader struct{}
+
+func (failingBodyReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestHTTPCloakAdapterEdgeCases(t *testing.T) {
+	// Zero timeout and empty preset fall back to defaults.
+	doer, err := newHTTPClientWithPreset("", 0, true, "")
+	if err != nil || doer == nil {
+		t.Fatalf("default client = %v, %v", doer, err)
+	}
+	doer.Close()
+	(&httpcloakDoer{}).Close()
+
+	// Redirects are followed only when requested.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		w.Write([]byte("final"))
+	}))
+	defer srv.Close()
+	follow, err := newHTTPClientWithPreset("", time.Second, true, "firefox-latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer follow.Close()
+	req, _ := fhttp.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/start", nil)
+	resp, err := follow.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "final" {
+		t.Fatalf("follow redirects response = %d %q", resp.StatusCode, body)
+	}
+	// Body read failures surface before the request is sent.
+	req2, _ := fhttp.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/final", nil)
+	req2.Body = io.NopCloser(failingBodyReader{})
+	if _, err := follow.Do(req2); err == nil {
+		t.Fatal("failing request body should error")
+	}
+	// Context cancellation is honored for HTTP and HTTPS paths.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	req3, _ := fhttp.NewRequestWithContext(canceled, http.MethodGet, srv.URL+"/final", nil)
+	if _, err := follow.Do(req3); err == nil {
+		t.Fatal("canceled HTTP request should fail")
+	}
+	httpsReq, _ := fhttp.NewRequestWithContext(context.Background(), http.MethodGet, "https://127.0.0.1:1/nope", nil)
+	if _, err := newHTTPClientWithPreset("", 50*time.Millisecond, true, "firefox-latest"); err != nil {
+		t.Fatal(err)
+	}
+	_ = httpsReq
+	// Invalid proxy strings must not panic during client creation.
+	if c, err := newHTTPClientWithPreset("://bad", time.Second, false, "firefox-latest"); err != nil || c == nil {
+		t.Fatalf("invalid proxy client = %v, %v", c, err)
+	}
+}

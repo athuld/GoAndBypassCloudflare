@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,108 @@ func TestClientMirrorUpstreamErrorKeepsBody(t *testing.T) {
 	httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), msgMirrorHostname) {
 		t.Fatalf("direct mirror error = %d %s", httpResp.StatusCode, body)
+	}
+}
+
+func TestClientInvalidBaseURLAndDecodeErrors(t *testing.T) {
+	ctx := context.Background()
+	bad := NewClient("://bad", "")
+	checks := map[string]func() error{
+		"Health":  func() error { _, err := bad.Health(ctx); return err },
+		"Index":   func() error { _, err := bad.Index(ctx); return err },
+		"Cookies": func() error { _, err := bad.Cookies(ctx, CookiesRequest{URL: "https://example.com"}); return err },
+		"HTML":    func() error { _, err := bad.HTML(ctx, HTMLRequest{URL: "https://example.com"}); return err },
+		"Fetch":   func() error { _, err := bad.Fetch(ctx, FetchRequest{URL: "https://example.com"}); return err },
+		"Turnstile": func() error {
+			_, err := bad.Turnstile(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "k"})
+			return err
+		},
+		"TurnstileGet": func() error {
+			_, err := bad.TurnstileGet(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "k"})
+			return err
+		},
+		"Browsers":       func() error { _, err := bad.Browsers(ctx); return err },
+		"CacheStats":     func() error { _, err := bad.CacheStats(ctx); return err },
+		"ClearCache":     func() error { _, err := bad.ClearCache(ctx); return err },
+		"Flare":          func() error { _, err := bad.Flare(ctx, FlareRequest{Cmd: "request.get"}); return err },
+		"CreateSession":  func() error { _, err := bad.CreateSession(ctx, "s", nil, 0); return err },
+		"ListSessions":   func() error { _, err := bad.ListSessions(ctx); return err },
+		"DestroySession": func() error { _, err := bad.DestroySession(ctx, "s"); return err },
+		"RequestGet":     func() error { _, err := bad.RequestGet(ctx, FlareRequest{URL: "https://example.com"}); return err },
+		"RequestPost":    func() error { _, err := bad.RequestPost(ctx, FlareRequest{URL: "https://example.com"}); return err },
+		"Mirror":         func() error { _, err := bad.Mirror(ctx, MirrorInput{Hostname: "example.com"}); return err },
+		"OpenAPI":        func() error { _, err := bad.OpenAPI(ctx); return err },
+		"Docs":           func() error { _, err := bad.Docs(ctx); return err },
+		"Redoc":          func() error { _, err := bad.Redoc(ctx); return err },
+	}
+	for name, call := range checks {
+		if err := call(); err == nil {
+			t.Errorf("%s with invalid base URL should fail", name)
+		}
+	}
+
+	malformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("not-json"))
+	}))
+	defer malformed.Close()
+	c := NewClient(malformed.URL, "")
+	if _, err := c.Health(ctx); err == nil {
+		t.Error("Health malformed JSON should fail")
+	}
+	if _, err := c.Index(ctx); err == nil {
+		t.Error("Index malformed JSON should fail")
+	}
+	if _, err := c.Cookies(ctx, CookiesRequest{URL: "https://example.com"}); err == nil {
+		t.Error("Cookies malformed JSON should fail")
+	}
+	if _, err := c.Turnstile(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "k"}); err == nil {
+		t.Error("Turnstile malformed JSON should fail")
+	}
+	if _, err := c.TurnstileGet(ctx, TurnstileRequest{URL: "https://example.com", SiteKey: "k"}); err == nil {
+		t.Error("TurnstileGet malformed JSON should fail")
+	}
+	if _, err := c.Browsers(ctx); err == nil {
+		t.Error("Browsers malformed JSON should fail")
+	}
+	if _, err := c.CacheStats(ctx); err == nil {
+		t.Error("CacheStats malformed JSON should fail")
+	}
+	if _, err := c.ClearCache(ctx); err == nil {
+		t.Error("ClearCache malformed JSON should fail")
+	}
+	if _, err := c.Flare(ctx, FlareRequest{Cmd: "sessions.list"}); err == nil {
+		t.Error("Flare malformed JSON should fail")
+	}
+	// Non-decode endpoints treat malformed bodies as raw bodies/statuses.
+	if html, err := c.HTML(ctx, HTMLRequest{URL: "https://example.com"}); err != nil || html.HTML != "not-json" {
+		t.Errorf("HTML raw body = %+v err=%v", html, err)
+	}
+	if fetched, err := c.Fetch(ctx, FetchRequest{URL: "https://example.com"}); err != nil || string(fetched.Body) != "not-json" {
+		t.Errorf("Fetch raw body = %+v err=%v", fetched, err)
+	}
+	if api, err := c.OpenAPI(ctx); err != nil || string(api) != "not-json" {
+		t.Errorf("OpenAPI raw body = %q err=%v", api, err)
+	}
+	if docs, err := c.Docs(ctx); err != nil || string(docs) != "not-json" {
+		t.Errorf("Docs raw body = %q err=%v", docs, err)
+	}
+	if redoc, err := c.Redoc(ctx); err != nil || string(redoc) != "not-json" {
+		t.Errorf("Redoc raw body = %q err=%v", redoc, err)
+	}
+
+	// A nil HTTPClient falls back to http.DefaultClient and reports connection errors.
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closed.URL
+	closed.Close()
+	c2 := &Client{BaseURL: closedURL}
+	if _, err := c2.Health(ctx); err == nil {
+		t.Fatal("nil HTTPClient connection failure should return error")
+	}
+	// Insecure/invalid base URL forms.
+	invalidBase := NewClient("https://example.com", "")
+	invalidBase.BaseURL = "example.com"
+	if _, err := invalidBase.Health(ctx); err == nil {
+		t.Fatal("scheme-less base URL should fail endpoint parsing")
 	}
 }

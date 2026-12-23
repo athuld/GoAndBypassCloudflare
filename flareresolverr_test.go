@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -380,4 +384,361 @@ func TestFetchQueryParityWithCFBS(t *testing.T) {
 		t.Fatalf("invalid bypassCookieCache should still be 422, got %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func flareSuccessHandler(title, html, finalURL string) fakeCDPHandler {
+	cookies := []map[string]any{
+		{"name": "cf_clearance", "value": "token", "domain": ".example.com", "path": "/", "secure": true, "httpOnly": true},
+		{"name": "session", "value": "abc", "domain": "example.com", "path": "/"},
+		{"name": "other", "value": "x", "domain": "other.test", "path": "/"},
+	}
+	return func(req fakeCDPRequest) fakeCDPResult {
+		switch req.Method {
+		case "Target.createBrowserContext":
+			return fakeCDPResult{Result: map[string]any{"browserContextId": "ctx-1"}}
+		case "Target.createTarget":
+			return fakeCDPResult{Result: map[string]any{"targetId": "target-1"}}
+		case "Target.attachToTarget":
+			return fakeCDPResult{Result: map[string]any{"sessionId": "sess-1"}}
+		case "Page.navigate":
+			return fakeCDPResult{Events: []fakeCDPEvent{{Method: "Page.loadEventFired", SessionID: "sess-1"}}}
+		case "Page.captureScreenshot":
+			return fakeCDPResult{Result: map[string]any{"data": "c2hvdA=="}}
+		case "Storage.getCookies":
+			return fakeCDPResult{Result: map[string]any{"cookies": cookies}}
+		case "Runtime.evaluate":
+			expr, _ := paramsMap(req.Params)["expression"].(string)
+			switch {
+			case strings.Contains(expr, "performance.getEntriesByType"):
+				if strings.Contains(expr, "outerHTML") {
+					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": 200})}
+				}
+				return fakeCDPResult{Result: evalResponse(200)}
+			case expr == "document.title":
+				return fakeCDPResult{Result: evalResponse(title)}
+			case strings.Contains(expr, "outerHTML"):
+				return fakeCDPResult{Result: evalResponse(html)}
+			case expr == "location.href":
+				return fakeCDPResult{Result: evalResponse(finalURL)}
+			case expr == "navigator.userAgent":
+				return fakeCDPResult{Result: evalResponse("FlareUA/1.0")}
+			case expr == "document.readyState":
+				return fakeCDPResult{Result: evalResponse("complete")}
+			}
+		}
+		return fakeCDPResult{}
+	}
+}
+
+func startFlareFakeBypasser(t *testing.T, cfg Config, handler fakeCDPHandler) *CFBypasser {
+	t.Helper()
+	if cfg.CacheFile == "" {
+		cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+	}
+	cfg.BrowserCount = 1
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	var launches atomic.Int32
+	b, err := NewCFBypasser(cfg, WithBackoff(time.Hour), WithLauncher(func(context.Context) (*Browser, error) {
+		if launches.Add(1) == 1 {
+			br, _ := newFakeCDPBrowser(t, handler)
+			return br, nil
+		}
+		return nil, errors.New("no more test browsers")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Cleanup)
+	if err := b.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestFlareRequestBrowserPathAndCache(t *testing.T) {
+	html := "<html><head><title>Example Domain</title></head><body>ok</body></html>"
+	cfg := DefaultConfig()
+	cfg.CacheEnabled = true
+	cfg.CookieTTL = time.Minute
+	cfg.ChallengePoll = 5 * time.Millisecond
+	cfg.ClickCooldown = 5 * time.Millisecond
+	b := startFlareFakeBypasser(t, cfg, flareSuccessHandler("Example Domain", html, "https://example.com/final"))
+	ctx := context.Background()
+	opts := FlareRequestOptions{
+		URL: "https://example.com/page", Method: "GET", MaxTimeout: 5 * time.Second,
+		Cookies: []CookieInfo{{Name: "extra", Value: "1"}}, SessionCookies: []CookieInfo{{Name: "session", Value: "existing", Domain: ".example.com", Path: "/"}},
+		DisableMedia: true, ReturnScreenshot: true,
+	}
+	res, err := b.FlareRequest(ctx, opts)
+	if err != nil || res == nil {
+		t.Fatalf("FlareRequest browser path = %+v err=%v", res, err)
+	}
+	if res.URL != "https://example.com/final" || res.StatusCode != 200 || res.HTML != html || res.UserAgent != "FlareUA/1.0" || res.Screenshot != "c2hvdA==" || res.ChallengeSolved {
+		t.Fatalf("unexpected FlareRequest result: %+v", res)
+	}
+	if len(res.Cookies) == 0 || len(res.AllCookies) < 3 {
+		t.Fatalf("cookie details missing: cookies=%+v all=%+v", res.Cookies, res.AllCookies)
+	}
+	if b.Cache.Len() == 0 {
+		t.Fatal("successful GET FlareRequest should cache cookies")
+	}
+	// Second call without cookies/screenshot uses the cached response fast path.
+	res2, err := b.FlareRequest(ctx, FlareRequestOptions{URL: opts.URL, Method: "GET", MaxTimeout: 5 * time.Second})
+	if err != nil || res2 == nil || res2.URL != "https://example.com/final" || res2.HTML != html || res2.UserAgent != "FlareUA/1.0" {
+		t.Fatalf("FlareRequest cached response = %+v err=%v", res2, err)
+	}
+	// ReturnOnlyCookies from response cache blanks HTML but keeps cookie metadata.
+	res3, err := b.FlareRequest(ctx, FlareRequestOptions{URL: opts.URL, Method: "GET", MaxTimeout: 5 * time.Second, ReturnOnlyCookies: true})
+	if err != nil || res3 == nil || res3.HTML != "" || len(res3.Cookies) == 0 {
+		t.Fatalf("FlareRequest returnOnlyCookies = %+v err=%v", res3, err)
+	}
+}
+
+func TestFlareRequestErrorScenarios(t *testing.T) {
+	t.Run("blocked page", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		b := startFlareFakeBypasser(t, cfg, flareSuccessHandler("Access Denied | example", "<html>blocked</html>", "https://example.com/"))
+		_, err := b.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", MaxTimeout: time.Second})
+		if !errors.Is(err, errFlareBlocked) {
+			t.Fatalf("blocked error = %v", err)
+		}
+	})
+	t.Run("navigation error", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		handler := func(req fakeCDPRequest) fakeCDPResult {
+			if req.Method == "Page.navigate" {
+				return fakeCDPResult{Result: map[string]any{"errorText": "net::ERR_CONNECTION_REFUSED extra"}}
+			}
+			return fakeCDPResult{}
+		}
+		b := startFlareFakeBypasser(t, cfg, handler)
+		_, err := b.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", MaxTimeout: time.Second})
+		if err == nil || err.Error() != "Message: unknown error: net::ERR_CONNECTION_REFUSED" {
+			t.Fatalf("navigation error = %v", err)
+		}
+	})
+	t.Run("challenge timeout", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		cfg.ChallengePoll = 5 * time.Millisecond
+		cfg.ClickCooldown = 5 * time.Millisecond
+		handler := flareSuccessHandler("Just a moment...", `<html><script>window._cf_chl_opt={}</script></html>`, "https://example.com/")
+		base := handler
+		handler = func(req fakeCDPRequest) fakeCDPResult {
+			if req.Method == "DOM.getDocument" {
+				return fakeCDPResult{Result: map[string]any{"root": map[string]any{"nodeId": 1, "nodeName": "HTML"}}}
+			}
+			return base(req)
+		}
+		b := startFlareFakeBypasser(t, cfg, handler)
+		_, err := b.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", MaxTimeout: 80 * time.Millisecond})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("challenge timeout error = %v", err)
+		}
+	})
+	t.Run("invalid proxy and pool errors", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		unstarted, err := NewCFBypasser(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unstarted.Cleanup()
+		if _, err := unstarted.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", Proxy: "ftp://bad", MaxTimeout: time.Second}); err == nil {
+			t.Fatal("invalid proxy should fail")
+		}
+		if _, err := unstarted.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", MaxTimeout: time.Second}); err == nil || !strings.Contains(err.Error(), "not running") {
+			t.Fatalf("unstarted pool error = %v", err)
+		}
+	})
+}
+
+func TestFlarePageHelpers(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		title string
+		want  bool
+	}{{"Access Denied", true}, {"attention required! | cloudflare", true}, {"Example Domain", false}} {
+		_, _, p, _ := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
+			return fakeCDPResult{Result: evalResponse(tc.title)}
+		})
+		if got := flarePageBlocked(ctx, p); got != tc.want {
+			t.Errorf("flarePageBlocked(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+
+	var calls []string
+	_, _, p, srv := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
+		calls = append(calls, req.Method)
+		return fakeCDPResult{}
+	})
+	blockFlareMedia(ctx, p)
+	if !containsString(calls, "Network.enable") || !containsString(calls, "Network.setBlockedURLs") {
+		t.Fatalf("blockFlareMedia calls = %v", calls)
+	}
+	foundURLs := false
+	for _, rec := range srv.recorded() {
+		if rec.Method == "Network.setBlockedURLs" {
+			urls, _ := paramsMap(rec.Params)["urls"].([]any)
+			if len(urls) == 0 {
+				t.Fatal("no blocked URLs supplied")
+			}
+			for _, u := range urls {
+				if u == "*.png" || u == "*.PNG" {
+					foundURLs = true
+				}
+			}
+		}
+	}
+	if !foundURLs {
+		t.Fatal("blockFlareMedia missing image extensions")
+	}
+
+	// waitForFlareTarget: data/about:blank resolves after several polls.
+	var hits atomic.Int32
+	_, _, pWait, _ := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
+		n := hits.Add(1)
+		switch n {
+		case 1:
+			return fakeCDPResult{Result: evalResponse("about:blank")}
+		case 2:
+			return fakeCDPResult{Result: evalResponse("data:text/html,x")}
+		default:
+			return fakeCDPResult{Result: evalResponse("https://example.com/final")}
+		}
+	})
+	if err := waitForFlareTarget(ctx, pWait); err != nil {
+		t.Fatalf("waitForFlareTarget success = %v", err)
+	}
+	_, _, pErr, _ := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
+		return fakeCDPResult{Result: evalResponse("chrome-error://chromewebdata/")}
+	})
+	if err := waitForFlareTarget(ctx, pErr); err == nil || !strings.Contains(err.Error(), "chrome-error://") {
+		t.Fatalf("waitForFlareTarget chrome error = %v", err)
+	}
+	_, _, pBlank, _ := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
+		return fakeCDPResult{Result: evalResponse("about:blank")}
+	})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := waitForFlareTarget(canceled, pBlank); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitForFlareTarget canceled = %v", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		if err := flareWait(t.Context(), 0); err != nil {
+			t.Fatalf("flareWait 0 = %v", err)
+		}
+		if err := flareWait(t.Context(), 3); err != nil {
+			t.Fatalf("flareWait 3s = %v", err)
+		}
+	})
+	if err := flareWait(canceled, 5); !errors.Is(err, context.Canceled) {
+		t.Fatalf("flareWait canceled = %v", err)
+	}
+	deadlineCtx, dcancel := context.WithTimeout(ctx, time.Millisecond)
+	defer dcancel()
+	time.Sleep(2 * time.Millisecond)
+	if err := flareWait(deadlineCtx, 5); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("flareWait deadline = %v", err)
+	}
+}
+
+func TestFlareCookieAndURLHelpers(t *testing.T) {
+	if err := flareNavigationError(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := flareNavigationError(errors.New("chrome-error://chromewebdata/")); err == nil || err.Error() != "Message: unknown error: net::ERR_FAILED" {
+		t.Fatalf("chrome error = %v", err)
+	}
+	plain := errors.New("plain failure")
+	if got := flareNavigationError(plain); got != plain {
+		t.Fatalf("plain navigation error changed: %v", got)
+	}
+	if proxy, err := flareProxyURL(nil); proxy != "" || err != nil {
+		t.Fatalf("nil proxy = %q %v", proxy, err)
+	}
+	if proxy, err := flareProxyURL(&FlareProxy{URL: "  "}); proxy != "" || err != nil {
+		t.Fatalf("blank proxy = %q %v", proxy, err)
+	}
+	if _, err := flareProxyURL(&FlareProxy{Username: "u"}); err == nil {
+		t.Fatal("username without url should fail")
+	}
+	if _, err := flareProxyURL(&FlareProxy{URL: "ftp://host"}); err == nil {
+		t.Fatal("unsupported proxy scheme should fail")
+	}
+	if got, err := flareProxyURL(&FlareProxy{URL: "http://host:8080", Username: "u", Password: "p"}); err != nil || got != "http://u:p@host:8080" {
+		t.Fatalf("proxy with creds = %q %v", got, err)
+	}
+	if got, err := flareProxyURL(&FlareProxy{URL: "http://host:8080", Password: "p"}); err != nil || !strings.Contains(got, "p@host") {
+		t.Fatalf("proxy password only = %q %v", got, err)
+	}
+
+	if got := flareCookieMap([]CookieInfo{{Name: "a", Value: "1"}, {Name: "", Value: "x"}, {Name: "b", Value: "2"}}); len(got) != 2 || got["a"] != "1" || got["b"] != "2" {
+		t.Fatalf("flareCookieMap = %v", got)
+	}
+	previous := []CookieInfo{
+		{Name: "a", Value: "old", Domain: ".example.com", Path: "/", Secure: true},
+		{Name: "a", Value: "duplicate", Domain: "dup", Path: "/"},
+		{Name: "drop", Value: "x", Domain: "drop", Path: "/"},
+	}
+	cookies := map[string]string{"a": "new", "b": "2", "c": "3"}
+	merged := mergeCookieDetails(previous, cookies, "https://sub.example.com/path")
+	if len(merged) != 3 || merged[0].Name != "a" || merged[0].Value != "new" || merged[0].Secure != true || merged[0].Domain != ".example.com" {
+		t.Fatalf("mergeCookieDetails preserve/update = %+v", merged)
+	}
+	if merged[1].Name != "b" || merged[1].Domain != "sub.example.com" || merged[1].Path != "/" || merged[2].Name != "c" {
+		t.Fatalf("mergeCookieDetails new cookies = %+v", merged)
+	}
+	mergedBad := mergeCookieDetails(nil, map[string]string{"x": "1"}, "://bad")
+	if len(mergedBad) != 1 || mergedBad[0].Domain != "" {
+		t.Fatalf("mergeCookieDetails invalid URL = %+v", mergedBad)
+	}
+	if !sameCookieMap(map[string]string{}, map[string]string{}) || !sameCookieMap(map[string]string{"a": "1"}, map[string]string{"a": "1"}) || sameCookieMap(map[string]string{"a": "1"}, map[string]string{"a": "2"}) || sameCookieMap(map[string]string{"a": "1"}, map[string]string{}) {
+		t.Fatal("sameCookieMap mismatch")
+	}
+	preserved := preserveCookieDetails(
+		[]CookieInfo{{Name: "a", Value: "old", Domain: ".example.com"}, {Name: "keep", Value: "v", Domain: ".example.com"}, {Name: "a", Value: "dup"}},
+		map[string]string{"a": "new", "b": "2"}, "https://example.com/",
+	)
+	byName := map[string]CookieInfo{}
+	for _, c := range preserved {
+		byName[c.Name] = c
+	}
+	if len(preserved) != 3 || byName["a"].Value != "new" || byName["keep"].Value != "v" || byName["b"].Value != "2" || byName["b"].Domain != "example.com" {
+		t.Fatalf("preserveCookieDetails = %+v", preserved)
+	}
+	appended := appendMissingCookieDetails(nil, map[string]bool{"seen": true}, map[string]string{"seen": "1", "new": "2"}, "://bad")
+	if len(appended) != 1 || appended[0].Name != "new" || appended[0].Domain != "" {
+		t.Fatalf("appendMissingCookieDetails = %+v", appended)
+	}
+
+	sessionCookies := []CookieInfo{
+		{Name: "domain", Domain: ".example.com", Path: "/"},
+		{Name: "host", Domain: "example.com", Path: "/private"},
+		{Name: "secure", Domain: ".example.com", Path: "/", Secure: true},
+		{Name: "other", Domain: "other.test", Path: "/"},
+		{Name: "anydomain", Domain: "", Path: ""},
+	}
+	filtered := flareSessionCookiesForURL(sessionCookies, "https://sub.example.com/private/page")
+	names := map[string]bool{}
+	for _, c := range filtered {
+		names[c.Name] = true
+	}
+	if !names["domain"] || !names["host"] || !names["secure"] || !names["anydomain"] || names["other"] {
+		t.Fatalf("flareSessionCookiesForURL = %+v", filtered)
+	}
+	if got := flareSessionCookiesForURL(sessionCookies, "://bad"); got != nil {
+		t.Fatalf("invalid URL session cookies = %+v", got)
+	}
+	httpFiltered := flareSessionCookiesForURL(sessionCookies, "http://sub.example.com/")
+	for _, c := range httpFiltered {
+		if c.Name == "secure" {
+			t.Fatalf("secure cookies leaked to http: %+v", httpFiltered)
+		}
+	}
 }

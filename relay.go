@@ -208,15 +208,17 @@ func socks4Connect(ctx context.Context, u *url.URL, host string, port int) (net.
 	if u.User != nil {
 		user = u.User.Username()
 	}
-	req := []byte{4, 1, byte(port >> 8), byte(port), 0, 0, 0, 0, 0}
+	req := []byte{4, 1, byte(port >> 8), byte(port), 0, 0, 0, 0}
+	useHostname := false
 	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
 		copy(req[4:8], ip.To4())
 	} else {
-		req[4], req[5], req[6] = 0, 0, 1 // SOCKS4a: let the proxy resolve
+		req[7] = 1 // SOCKS4a: 0.0.0.x marks a hostname for proxy-side resolution.
+		useHostname = true
 	}
 	req = append(req, []byte(user)...)
 	req = append(req, 0)
-	if req[4] == 0 && req[5] == 0 && req[6] == 1 {
+	if useHostname {
 		req = append(req, []byte(host)...)
 		req = append(req, 0)
 	}

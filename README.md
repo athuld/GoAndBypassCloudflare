@@ -15,7 +15,7 @@ GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github
 - **Request mirroring** — forward any path and HTTP method with `x-hostname`; cookies come from the cleared browser session and the request uses a browser-matched TLS/HTTP2/HTTP3 fingerprint via httpcloak.
 - **Fast repeats** — cached clearance cookies, bounded response cache and an HTTP fast path; parked browsers are suspended while idle so repeat requests stay in milliseconds and idle CPU stays near zero.
 - **Reused browser pool** — Camoufox is the default engine. Each request gets an isolated browser context, so concurrent requests and per-request proxies work without restarting the browser. Chromium is available as an explicit override.
-- **Operational controls** — public `/health`, optional `x-auth-token` authentication, minimal human-readable logs with colored tags and secret redaction, OpenAPI/Swagger docs, Docker/Compose and a standalone Go package.
+- **Operational controls** — public `/health`, optional `x-auth-token` authentication, minimal human-readable logs with tagged events and secret redaction, OpenAPI/Swagger docs, Docker/Compose and a standalone Go package.
 
 ## Benchmarks
 
@@ -224,7 +224,19 @@ Environment variables, caching, proxies, timeouts and other options are document
 
 ## Logging and tests
 
-Logs are minimal human-readable lines on stderr, one per event, with no timestamp, level or `trace_id` noise by default. Each line starts with a color-coded tag: red `[ERROR]`, yellow `[WARN]`, cyan `[CACHE HIT]` for response, cookie and FlareSolverr fast-path reuse, green `[REQUEST]` for normal request logs, blue `[INFO]` and gray `[DEBUG]`. Request lines include the requested URL/target host where applicable and the command (`cmd=request.get` / `request.post`) for FlareSolverr `/v1` requests. Successful `/health` checks are not logged. Set `CF_LOG_TRACE_ID=true` to append the per-request trace ID (also returned in the `X-Request-ID` response header), use `--log-level debug` or `CF_LOG_LEVEL=debug` for detailed lifecycle logs, and set `CF_LOG_COLOR=false` or `NO_COLOR=1` to disable colors. Proxy passwords, auth tokens, cookies and sensitive query values are redacted.
+Logs are minimal human-readable lines on stderr, one per event, with no timestamp, level or `trace_id` noise by default. Each line starts with a tag: `[ERROR]`, `[WARN]`, `[CACHE HIT]` for response, cookie and FlareSolverr fast-path reuse, `[REQUEST]` for normal request logs, `[INFO]` and `[DEBUG]`. Request lines include the requested URL/target host where applicable and the command (`cmd=request.get` / `request.post`) for FlareSolverr `/v1` requests. Successful `/health` checks are not logged. Set `CF_LOG_TRACE_ID=true` to append the per-request trace ID (also returned in the `X-Request-ID` response header), and use `--log-level debug` or `CF_LOG_LEVEL=debug` for detailed lifecycle logs. Proxy passwords, auth tokens, cookies and sensitive query values are redacted.
+
+Run the per-file test suite (pure Go, no Python dependency):
+
+```bash
+go run ./cmd/testsuite                # all tests + coverage, live per-test status
+go run ./cmd/testsuite --race         # race detector + atomic coverage
+go run ./cmd/testsuite --short        # skip live browser tests
+go run ./cmd/testsuite --summary      # final per-file table + failures
+go run ./cmd/testsuite --no-live      # buffer results until tests finish
+```
+
+`cmd/testsuite` streams `RUN` / `PASS` / `FAIL` / `SKIP` lines as each test finishes (including its `*_test.go` file and line number), then prints the final per-file summary, timings, failure details and statement coverage for every source file. Standard Go commands remain available:
 
 ```bash
 go test ./...
@@ -233,6 +245,8 @@ python3 benchmarks/verify_test.py
 ```
 
 Live browser tests use local Camoufox when available and are skipped otherwise. Set `CF_TEST_LIVE=0` or pass `-short` to skip them explicitly. Optional tests: `CF_TEST_TURNSTILE_LIVE=1` and `CF_TEST_REAL_SITES=1`.
+
+The repository pre-commit hook runs `go run ./cmd/testsuite` and aborts the commit if any test fails. Enable hooks once with `git config core.hooksPath .githooks`.
 
 ## Documentation
 

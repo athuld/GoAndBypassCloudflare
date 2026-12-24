@@ -51,7 +51,7 @@ func clientTestServer(t *testing.T, cfg Config) (*fakeFlareBypass, *fakeMirror, 
 	mirror := &fakeMirror{resp: &MirrorResponse{
 		StatusCode: 201,
 		Headers:    http.Header{"X-Upstream": []string{"yes"}, "Content-Type": []string{"text/plain"}},
-		Body:       []byte("mirrored"),
+		Body:       MirrorBody("mirrored"),
 	}}
 	srv := NewServer(cfg, bypass, mirror)
 	return bypass, mirror, startClientTestServer(t, srv)
@@ -124,7 +124,7 @@ func TestClientCoversEveryEndpoint(t *testing.T) {
 		Body:        []byte("payload"),
 		BypassCache: true,
 	})
-	if err != nil || mirrored.StatusCode != 201 || string(mirrored.Body) != "mirrored" || mirrored.Headers.Get("X-Upstream") != "yes" {
+	if err != nil || mirrored.StatusCode != 201 || mirrored.Body.String() != "mirrored" || mirrored.Headers.Get("X-Upstream") != "yes" {
 		t.Fatalf("Mirror = %#v, %v", mirrored, err)
 	}
 	if len(mirror.inputs) != 1 {
@@ -220,9 +220,9 @@ func TestNewClientDefaults(t *testing.T) {
 func TestClientMirrorUpstreamErrorKeepsBody(t *testing.T) {
 	_, mirror, baseURL := clientTestServer(t, DefaultConfig())
 	mirror.resp.StatusCode = http.StatusBadGateway
-	mirror.resp.Body = []byte("upstream unavailable")
+	mirror.resp.Body = MirrorBody("upstream unavailable")
 	resp, err := NewClient(baseURL, "").Mirror(context.Background(), MirrorInput{Hostname: "example.com", Path: "/bad"})
-	if err != nil || resp.StatusCode != http.StatusBadGateway || string(resp.Body) != "upstream unavailable" {
+	if err != nil || resp.StatusCode != http.StatusBadGateway || resp.Body.String() != "upstream unavailable" {
 		t.Fatalf("mirror upstream failure = %#v, %v", resp, err)
 	}
 	// A client-side API error on mirror still maps to APIError.

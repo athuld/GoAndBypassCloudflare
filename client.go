@@ -444,7 +444,7 @@ func (c *Client) Mirror(ctx context.Context, input MirrorInput) (*MirrorResponse
 			return nil, apiError(status, header, body)
 		}
 	}
-	return &MirrorResponse{StatusCode: status, Headers: header, Body: body}, nil
+	return &MirrorResponse{StatusCode: status, Headers: header, Body: MirrorBody(body)}, nil
 }
 
 // OpenAPI calls GET /openapi.json.

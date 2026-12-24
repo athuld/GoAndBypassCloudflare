@@ -1,7 +1,6 @@
 package goandbypasscloudflare
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"io"
@@ -204,7 +203,7 @@ func TestMirrorUsesHTTPCloakTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusAccepted || !bytes.Equal(resp.Body, []byte(`{"mirrored":true}`)) {
+	if resp.StatusCode != http.StatusAccepted || resp.Body.String() != `{"mirrored":true}` {
 		t.Fatalf("unexpected mirror response: %+v", resp)
 	}
 	if seenBody != "hello-mirror" || seenMethod != http.MethodPost || !strings.Contains(seenCookie, "a=1") || !strings.Contains(seenCookie, "cf_clearance=cf") {
@@ -283,8 +282,8 @@ func TestMirrorUsesHTTPCloakTLSTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || string(resp.Body) != "tls mirror:body" {
-		t.Fatalf("unexpected tls mirror response: status=%d body=%q", resp.StatusCode, resp.Body)
+	if resp.StatusCode != 200 || resp.Body.String() != "tls mirror:body" {
+		t.Fatalf("unexpected tls mirror response: status=%d body=%q", resp.StatusCode, resp.Body.String())
 	}
 }
 

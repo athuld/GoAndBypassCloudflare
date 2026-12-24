@@ -36,11 +36,16 @@ type MirrorInput struct {
 	MaxRetries  *int
 }
 
+// MirrorBody is the upstream response body returned by the mirror.
+type MirrorBody []byte
+
+func (b MirrorBody) String() string { return string(b) }
+
 // MirrorResponse is the upstream response returned by the mirror.
 type MirrorResponse struct {
 	StatusCode int
 	Headers    http.Header
-	Body       []byte
+	Body       MirrorBody
 }
 
 type mirrorDoer interface {
@@ -467,7 +472,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		return &MirrorResponse{
 			StatusCode: resp.StatusCode,
 			Headers:    sanitizeResponseHeaders(resp.Header, len(body)),
-			Body:       body,
+			Body:       MirrorBody(body),
 		}, nil
 	}
 	logFinalError()

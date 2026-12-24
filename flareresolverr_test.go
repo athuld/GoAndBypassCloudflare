@@ -43,7 +43,7 @@ func (f *fakeFlareBypass) FlareRequest(ctx context.Context, opts FlareRequestOpt
 
 func newFlareTestServer(t *testing.T, fb *fakeFlareBypass) (*fiber.App, *fakeMirror) {
 	t.Helper()
-	fm := &fakeMirror{resp: &MirrorResponse{StatusCode: 201, Headers: http.Header{"X-Upstream": []string{"yes"}}, Body: []byte("mirrored")}}
+	fm := &fakeMirror{resp: &MirrorResponse{StatusCode: 201, Headers: http.Header{"X-Upstream": []string{"yes"}}, Body: MirrorBody("mirrored")}}
 	if fb.fakeBypass == nil {
 		fb.fakeBypass = &fakeBypass{}
 	}

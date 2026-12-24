@@ -96,7 +96,7 @@ func (m *stressMirror) MirrorRequest(_ context.Context, input MirrorInput) (*Mir
 	return &MirrorResponse{
 		StatusCode: status,
 		Headers:    http.Header{"X-Upstream": []string{"stress"}, "Content-Type": []string{"text/plain"}},
-		Body:       []byte("mirrored:" + input.Method + ":" + input.Path),
+		Body:       MirrorBody("mirrored:" + input.Method + ":" + input.Path),
 	}, nil
 }
 
@@ -192,7 +192,7 @@ func TestStressAllEndpoints(t *testing.T) {
 					Hostname:    "example.com",
 					Path:        "/api/data",
 					QueryString: "q=stress",
-				}); err != nil || mirrored.StatusCode != http.StatusOK || string(mirrored.Body) != "mirrored:GET:/api/data" {
+				}); err != nil || mirrored.StatusCode != http.StatusOK || mirrored.Body.String() != "mirrored:GET:/api/data" {
 					fail(worker, iteration, "mirror get: %#v, %v", mirrored, err)
 				}
 				if mirrored, err := client.Mirror(ctx, MirrorInput{

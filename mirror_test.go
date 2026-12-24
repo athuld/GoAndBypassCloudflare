@@ -178,7 +178,7 @@ func TestMirrorRequestSuccessAndHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || string(resp.Body) != "hello" {
+	if resp.StatusCode != 200 || resp.Body.String() != "hello" {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
 	if resp.Headers.Get("Content-Encoding") != "identity" || resp.Headers.Get("Content-Length") != "5" {
@@ -578,8 +578,8 @@ func TestMirrorFollowRedirectsConfigurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("follow redirects mirror error: %v", err)
 	}
-	if resp.StatusCode != http.StatusOK || string(resp.Body) != "<html>final</html>" || resp.Headers.Get("Content-Type") != "text/html" {
-		t.Fatalf("followed mirror response = status:%d body:%q headers:%v", resp.StatusCode, resp.Body, resp.Headers)
+	if resp.StatusCode != http.StatusOK || resp.Body.String() != "<html>final</html>" || resp.Headers.Get("Content-Type") != "text/html" {
+		t.Fatalf("followed mirror response = status:%d body:%q headers:%v", resp.StatusCode, resp.Body.String(), resp.Headers)
 	}
 	if hopHits.Load() != 1 || finalHits.Load() != 1 {
 		t.Fatalf("redirect chain hits = hop:%d final:%d", hopHits.Load(), finalHits.Load())
@@ -597,5 +597,20 @@ func TestMirrorFollowRedirectsConfigurable(t *testing.T) {
 	}
 	if hopHits.Load() != 1 || finalHits.Load() != 1 {
 		t.Fatalf("redirect-following disabled but redirect followed: hop:%d final:%d", hopHits.Load(), finalHits.Load())
+	}
+}
+
+func TestMirrorBodyString(t *testing.T) {
+	raw := []byte{0xff, 'a', 0x00, 'b'}
+	body := MirrorBody(raw)
+	if got := body.String(); got != string(raw) {
+		t.Fatalf("MirrorBody.String() = %q, want %q", got, string(raw))
+	}
+	if len(body) != len(raw) || body[1] != 'a' {
+		t.Fatalf("MirrorBody byte access mismatch: %v", []byte(body))
+	}
+	body[0] = 0x01
+	if raw[0] != 0x01 {
+		t.Fatal("MirrorBody should keep zero-copy byte-slice semantics")
 	}
 }

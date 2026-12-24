@@ -70,7 +70,7 @@ func TestRequestTraceLoggingAndRedaction(t *testing.T) {
 	m := &fakeMirror{resp: &MirrorResponse{
 		StatusCode: http.StatusCreated,
 		Headers:    http.Header{"Content-Type": {"application/json"}},
-		Body:       []byte(`{"ok":true}`),
+		Body:       MirrorBody(`{"ok":true}`),
 	}}
 	app := NewServer(cfg, f, m).Handler()
 

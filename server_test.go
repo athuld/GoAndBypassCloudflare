@@ -239,7 +239,7 @@ func TestBrowsersCacheAndMirror(t *testing.T) {
 	m := &fakeMirror{resp: &MirrorResponse{
 		StatusCode: 201,
 		Headers:    http.Header{"Content-Type": {"application/json"}, "Content-Length": {"99"}, "X-Upstream": {"yes"}},
-		Body:       []byte(`{"ok":true}`),
+		Body:       MirrorBody(`{"ok":true}`),
 	}}
 	app, _ := testServer(t, f, m)
 
@@ -296,7 +296,7 @@ func intPtr(v int) *int { return &v }
 
 func TestMirrorCatchAllAndReservedPaths(t *testing.T) {
 	f := &fakeBypass{}
-	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("ok")}}
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("ok")}}
 	app, _ := testServer(t, f, m)
 
 	for _, method := range []string{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"} {
@@ -357,7 +357,7 @@ func TestMirrorCatchAllAndReservedPaths(t *testing.T) {
 
 func TestEndpointMethodMirroring(t *testing.T) {
 	f := &fakeBypass{}
-	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("mirrored")}}
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("mirrored")}}
 	app, _ := testServer(t, f, m)
 	headers := map[string]string{"x-hostname": "example.com"}
 
@@ -382,7 +382,7 @@ func TestEndpointMethodMirroring(t *testing.T) {
 
 func TestTurnstileValidationAndSuccess(t *testing.T) {
 	f := &fakeBypass{tsResp: &TurnstileToken{Token: "tok", UserAgent: "UA", ElapsedTime: 1.5}}
-	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("mirrored")}}
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("mirrored")}}
 	app, _ := testServer(t, f, m)
 
 	resp := doReq(app, http.MethodGet, "/turnstile", nil, nil)
@@ -465,7 +465,7 @@ func TestTurnstileValidationAndSuccess(t *testing.T) {
 
 func TestAuthOpenAPIDocsAndCORS(t *testing.T) {
 	f := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{}, UserAgent: "UA"}}
-	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("ok")}}
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("ok")}}
 	cfg := DefaultConfig()
 	cfg.AuthToken = "s3cret"
 	app := NewServer(cfg, f, m).Handler()
@@ -628,7 +628,7 @@ func TestServerDirectHelpersAndDefaults(t *testing.T) {
 	// setRequestLogMeta tolerates nil context.
 	setRequestLogMeta(nil, "request.get", "https://example.com")
 	// CORS echoes Origin when cookies are present and keeps '*' otherwise.
-	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("ok")}}
+	m := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("ok")}}
 	app := NewServer(DefaultConfig(), &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{}, UserAgent: "ua"}}, m).Handler()
 	resp := doReq(app, http.MethodGet, "/cookies?url=https://example.com", nil, map[string]string{"Origin": "https://client.example", "Cookie": "a=1"})
 	resp.Body.Close()
@@ -690,7 +690,7 @@ func TestSSRFAllowCIDRsOnEndpoints(t *testing.T) {
 		fetchResp:   &BrowserData{Body: []byte("ok"), StatusCode: 200, ContentType: "text/plain", URL: "https://198.18.1.20/", UserAgent: "UA"},
 		tsResp:      &TurnstileToken{Token: "tok", UserAgent: "UA"},
 	}
-	mirror := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: []byte("mirrored")}}
+	mirror := &fakeMirror{resp: &MirrorResponse{StatusCode: 200, Headers: http.Header{}, Body: MirrorBody("mirrored")}}
 	app := NewServer(cfg, bypass, mirror).Handler()
 
 	allowedURLs := []string{"https://198.18.1.20/", "https://192.168.31.5/"}

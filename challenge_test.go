@@ -339,3 +339,92 @@ func TestNavigateWithRetry(t *testing.T) {
 		t.Fatal("navigateWithRetry did not observe cancellation")
 	}
 }
+
+func TestHardBlockDetectionDoesNotCatchChallenges(t *testing.T) {
+	wafHTML := `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1><p>You are unable to access supjav.com</p></div></body></html>`
+	challengeHTML := `<html><head><title>Attention Required! | Cloudflare</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></head><body><div id="turnstile-wrapper"><input name="cf-turnstile-response"></div></body></html>`
+	cases := []struct {
+		name  string
+		title string
+		html  string
+		want  bool
+	}{
+		{"waf block page", "Attention Required! | Cloudflare", wafHTML, true},
+		{"waf error 1020", "Example", `<html><body>Error 1020: Access denied</body></html>`, true},
+		{"blocked title", "Access Denied", `<html><body>no access</body></html>`, true},
+		{"body marker only", "Example", `<html><body>Sorry, you have been blocked</body></html>`, true},
+		{"challenge script beats blocked title", "Attention Required! | Cloudflare", challengeHTML, false},
+		{"turnstile widget challenge", "Attention Required! | Cloudflare", `<html><body><form id="challenge-form"><input name="cf-turnstile-response"></form></body></html>`, false},
+		{"challenge markers", "Just a moment...", `<html><body>Verify you are human. Sorry, you have been blocked</body></html>`, false},
+		{"inline challenge opt", "Attention Required! | Cloudflare", `<html><body><script>window._cf_chl_opt = {}</script></body></html>`, false},
+		{"inactive marker in template", "Example", `<html><body><template>Sorry, you have been blocked</template><p>content</p></body></html>`, false},
+		{"normal page", "Example Domain", `<html><body>normal content</body></html>`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isHardBlockDocument(tc.title, tc.html); got != tc.want {
+				t.Fatalf("isHardBlockDocument(%q, %q) = %v, want %v", tc.title, tc.html, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHardBlockFailsFast(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ChallengeTimeout = 5 * time.Second
+	cfg.ChallengePoll = 5 * time.Millisecond
+	cfg.ClickCooldown = 5 * time.Millisecond
+	wafHTML := `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1><p>You are unable to access supjav.com</p></div></body></html>`
+	url := "https://supjav.com/"
+	st := &challengeFakeState{title: "Attention Required! | Cloudflare", html: wafHTML, status: 403, url: url}
+	_, _, p := newChallengeFakePage(t, st)
+	start := time.Now()
+	res := solveLoadedPage(context.Background(), p, cfg, url, nil, nil)
+	if !res.Blocked || res.Success || res.CFDetected || res.Status != 403 {
+		t.Fatalf("hard block result = %+v", res)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hard block took too long: %v", elapsed)
+	}
+
+	stSolve := &challengeFakeState{title: "Attention Required! | Cloudflare", html: wafHTML, status: 403, url: url}
+	_, _, pSolve := newChallengeFakePage(t, stSolve)
+	start = time.Now()
+	res = Solve(context.Background(), pSolve, cfg, url, nil)
+	if !res.Blocked || res.Success || res.CFDetected {
+		t.Fatalf("Solve hard block result = %+v", res)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("Solve hard block took too long: %v", elapsed)
+	}
+
+	// A challenge page whose blocked-looking title changes to a WAF block mid-poll
+	// must still fail fast once the block page appears.
+	stTransition := &challengeFakeState{
+		title: "Just a moment...", html: `<html><script>window._cf_chl_opt = {}</script></html>`,
+		status: 200, url: url, clearAfterReads: 1, clearTitle: "Attention Required! | Cloudflare", clearHTML: wafHTML,
+	}
+	_, _, pTransition := newChallengeFakePage(t, stTransition)
+	start = time.Now()
+	res = solveLoadedPage(context.Background(), pTransition, cfg, url, nil, nil)
+	if !res.Blocked || res.Success {
+		t.Fatalf("transition hard block result = %+v", res)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("transition hard block took too long: %v", elapsed)
+	}
+
+	// A real challenge with an attention-required title and active challenge
+	// signals must not be misclassified as a hard block.
+	stChallenge := &challengeFakeState{
+		title:  "Attention Required! | Cloudflare",
+		html:   `<html><head><title>Attention Required! | Cloudflare</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></head><body><div id="turnstile-wrapper"><input name="cf-turnstile-response"></div></body></html>`,
+		status: 200, url: url, clearAfterReads: 2, clearTitle: "Example Domain", clearHTML: "<html><body>ready</body></html>",
+		cookies: []map[string]any{{"name": "cf_clearance", "value": "tok", "domain": ".supjav.com", "path": "/"}},
+	}
+	_, _, pChallenge := newChallengeFakePage(t, stChallenge)
+	res = solveLoadedPage(context.Background(), pChallenge, cfg, url, nil, nil)
+	if !res.Success || res.Blocked || !res.CFDetected {
+		t.Fatalf("challenge false-positive result = %+v", res)
+	}
+}

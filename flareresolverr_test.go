@@ -504,6 +504,31 @@ func TestFlareRequestErrorScenarios(t *testing.T) {
 			t.Fatalf("blocked error = %v", err)
 		}
 	})
+	t.Run("body hard block fails fast", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		cfg.ChallengeTimeout = 5 * time.Second
+		handler := flareSuccessHandler("Example Domain", `<html><body><div id="cf-error-details">Sorry, you have been blocked. You are unable to access example.com</div></body></html>`, "https://example.com/")
+		b := startFlareFakeBypasser(t, cfg, handler)
+		start := time.Now()
+		_, err := b.FlareRequest(context.Background(), FlareRequestOptions{URL: "https://example.com/", MaxTimeout: 5 * time.Second})
+		if !errors.Is(err, errFlareBlocked) {
+			t.Fatalf("body hard block error = %v", err)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("hard block did not fail fast: %v", time.Since(start))
+		}
+		b2 := startFlareFakeBypasser(t, cfg, handler)
+		start = time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if data, err := b2.GetOrGenerateCookies(ctx, "https://example.com/", "", true); err != nil || data != nil {
+			t.Fatalf("bypasser hard block result data=%+v err=%v", data, err)
+		}
+		if time.Since(start) > time.Second {
+			t.Fatalf("bypasser hard block did not fail fast: %v", time.Since(start))
+		}
+	})
 	t.Run("navigation error", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.CacheEnabled = false
@@ -561,13 +586,34 @@ func TestFlarePageHelpers(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		title string
+		html  string
 		want  bool
-	}{{"Access Denied", true}, {"attention required! | cloudflare", true}, {"Example Domain", false}} {
+	}{
+		{"Access Denied", "<html>blocked</html>", true},
+		{"attention required! | cloudflare", "<html>blocked</html>", true},
+		{"Example Domain", "<html>ok</html>", false},
+		{"", "<html>Sorry, you have been blocked</html>", true},
+		{"Attention Required! | Cloudflare", `<html><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></html>`, false},
+	} {
+		title, html := tc.title, tc.html
 		_, _, p, _ := newFakeCDPPage(t, func(req fakeCDPRequest) fakeCDPResult {
-			return fakeCDPResult{Result: evalResponse(tc.title)}
+			if req.Method != "Runtime.evaluate" {
+				return fakeCDPResult{}
+			}
+			expr, _ := paramsMap(req.Params)["expression"].(string)
+			if strings.Contains(expr, "performance.getEntriesByType") {
+				if strings.Contains(expr, "outerHTML") {
+					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": 200})}
+				}
+				return fakeCDPResult{Result: evalResponse(200)}
+			}
+			if expr == "document.title" {
+				return fakeCDPResult{Result: evalResponse(title)}
+			}
+			return fakeCDPResult{}
 		})
 		if got := flarePageBlocked(ctx, p); got != tc.want {
-			t.Errorf("flarePageBlocked(%q) = %v, want %v", tc.title, got, tc.want)
+			t.Errorf("flarePageBlocked(%q, %q) = %v, want %v", tc.title, tc.html, got, tc.want)
 		}
 	}
 

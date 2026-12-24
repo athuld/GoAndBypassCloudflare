@@ -416,9 +416,11 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 var errFlareBlocked = errors.New("Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser.")
 
 func flarePageBlocked(ctx context.Context, p *Page) bool {
-	title, _ := p.Title(ctx)
-	lowerTitle := strings.ToLower(strings.TrimSpace(title))
-	return strings.HasPrefix(lowerTitle, "access denied") || strings.HasPrefix(lowerTitle, "attention required")
+	title, html, _, err := p.ContentState(ctx)
+	if err != nil {
+		return false
+	}
+	return isHardBlockDocument(title, html)
 }
 
 func flareNavigationError(err error) error {
@@ -843,11 +845,17 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	}
 	res := solveLoadedPage(jobCtx, p, cfg, opts.URL, reload, logf)
 	if !res.Success {
+		if res.Blocked {
+			return nil, errFlareBlocked
+		}
 		if jobCtx.Err() != nil {
 			if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 				return nil, context.DeadlineExceeded
 			}
 			return nil, jobCtx.Err()
+		}
+		if deadline, ok := jobCtx.Deadline(); ok && !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
 		}
 		return nil, errors.New("Failed to solve Cloudflare challenge")
 	}

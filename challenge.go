@@ -25,6 +25,7 @@ var (
 	cfScriptSrcRe          = regexp.MustCompile(`(?i)\bsrc\s*=\s*["'][^"']*orchestrate/chl_page[^"']*["']`)
 	cfChlOptAssignRe       = regexp.MustCompile(`(?i)(?:^|[;{}\s])(?:window\.)?_cf_chl_opt\s*=\s*\{`)
 	cfActiveIDRe           = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form|cf-error-details)["']`)
+	cfSolvableIDRe         = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form)["']|cf-turnstile-response|cf-chl-widget|challenges\.cloudflare\.com/turnstile`)
 	cfAnyMarkerRe          = regexp.MustCompile(`(?i)_cf_chl_opt|orchestrate/chl_page|just a moment|please wait|checking your browser|attention required|verify you are human|(?:cf-)?challenge-running|turnstile-wrapper|challenge-form|cf-error-details|__CF\$cv\$params|/cdn-cgi/challenge-platform/`)
 	cfScriptBodyRe         = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script>`)
 	cfChallengePlatformRe  = regexp.MustCompile(`(?i)/cdn-cgi/challenge-platform/[^"']*orchestrate/chl_page`)
@@ -56,6 +57,47 @@ func isChallengeTitle(title string) bool {
 		return true
 	}
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "access denied")
+}
+
+func isHardBlockTitle(title string) bool {
+	lower := strings.ToLower(strings.TrimSpace(title))
+	return strings.HasPrefix(lower, "access denied") || strings.HasPrefix(lower, "attention required")
+}
+
+func hasActiveChallengeSignals(html string) bool {
+	body := activeChallengeHTML(html)
+	if hasCloudflareChallengeScript(body) || cfChlOptAssignRe.MatchString(body) {
+		return true
+	}
+	if cfSolvableIDRe.MatchString(body) || cfChallengePlatformRe.MatchString(body) {
+		return true
+	}
+	lowered := strings.ToLower(body)
+	for _, marker := range challengeMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	if len(body) < 3000 && (strings.Contains(body, "__CF$cv$params") || cfPassiveChallengeJSRe.MatchString(body)) {
+		return true
+	}
+	return false
+}
+
+// isHardBlockDocument detects explicit Cloudflare WAF blocks but leaves
+// solvable challenge pages to the challenge solver.
+func isHardBlockDocument(title, html string) bool {
+	body := activeChallengeHTML(html)
+	if hasActiveChallengeSignals(body) {
+		return false
+	}
+	lowered := strings.ToLower(body)
+	for _, marker := range blockMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	return isHardBlockTitle(title)
 }
 
 func isChallengeDocument(title, html string) bool {
@@ -96,6 +138,7 @@ type ChallengeResult struct {
 	Success    bool
 	CFDetected bool
 	Status     int
+	Blocked    bool
 }
 
 // IsBypassed checks whether the current document is past the challenge and not a block page.
@@ -236,6 +279,10 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 		logf("Could not read page content: %s", safeErrorForLog(err))
 		return ChallengeResult{Success: false, CFDetected: cfDetected, Status: status}
 	}
+	if isHardBlockDocument(title, html) {
+		logf("Cloudflare hard block detected for %s", sanitizeURLForLog(rawURL))
+		return ChallengeResult{Success: false, CFDetected: false, Status: status, Blocked: true}
+	}
 	if !isChallengeDocument(title, html) {
 		if challengeArtifacts(html) {
 			grace := 5 * time.Second
@@ -272,11 +319,15 @@ func solveLoadedPage(ctx context.Context, p *Page, cfg Config, rawURL string, re
 		// every poll. The markup check only matters once the title changes or is
 		// absent (for example a challenge without a Cloudflare title).
 		title, titleErr := p.Title(ctx)
-		if titleErr == nil && !isChallengeTitle(title) {
+		if titleErr == nil && (!isChallengeTitle(title) || isHardBlockTitle(title)) {
 			fullTitle, html, navStatus, err := p.ContentState(ctx)
 			if err == nil {
 				if navStatus != 0 {
 					status = navStatus
+				}
+				if isHardBlockDocument(fullTitle, html) {
+					logf("Cloudflare hard block detected for %s", sanitizeURLForLog(rawURL))
+					return ChallengeResult{Success: false, CFDetected: false, Status: status, Blocked: true}
 				}
 				if !isChallengeDocument(fullTitle, html) {
 					waitForClearanceCookie(ctx, p, rawURL, grace)

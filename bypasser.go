@@ -370,6 +370,10 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	}
 	result := Solve(ctx, p, b.cfg, target, logf)
 	if !result.Success {
+		if result.Blocked {
+			b.log(ctx, slog.LevelWarn, "cloudflare hard block detected", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
+			return nil, false, nil
+		}
 		b.log(ctx, slog.LevelWarn, "challenge not solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 		return nil, result.CFDetected, nil
 	}

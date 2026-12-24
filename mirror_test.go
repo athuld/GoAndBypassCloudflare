@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -544,5 +545,57 @@ func (d *closeTrackingDoer) Close() {
 	d.fakeDoer.Close()
 	if d.onClose != nil {
 		d.onClose()
+	}
+}
+
+func TestMirrorFollowRedirectsConfigurable(t *testing.T) {
+	var hopHits, finalHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/hop", http.StatusFound)
+		case "/hop":
+			hopHits.Add(1)
+			http.Redirect(w, r, "/final", http.StatusMovedPermanently)
+		case "/final":
+			finalHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>final</html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host := "http://" + strings.TrimPrefix(srv.URL, "http://")
+	fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+	cfg := testMirrorCfg()
+	if !cfg.MirrorFollowRedirects {
+		t.Fatal("test config should follow redirects by default")
+	}
+	m := NewRequestMirror(cfg, fb)
+	defer m.Cleanup()
+	resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: host, Path: "/start"})
+	if err != nil {
+		t.Fatalf("follow redirects mirror error: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || string(resp.Body) != "<html>final</html>" || resp.Headers.Get("Content-Type") != "text/html" {
+		t.Fatalf("followed mirror response = status:%d body:%q headers:%v", resp.StatusCode, resp.Body, resp.Headers)
+	}
+	if hopHits.Load() != 1 || finalHits.Load() != 1 {
+		t.Fatalf("redirect chain hits = hop:%d final:%d", hopHits.Load(), finalHits.Load())
+	}
+
+	cfg.MirrorFollowRedirects = false
+	m2 := NewRequestMirror(cfg, fb)
+	defer m2.Cleanup()
+	resp, err = m2.MirrorRequest(context.Background(), MirrorInput{Hostname: host, Path: "/start"})
+	if err != nil {
+		t.Fatalf("no-follow mirror error: %v", err)
+	}
+	if resp.StatusCode != http.StatusFound || resp.Headers.Get("Location") != "/hop" {
+		t.Fatalf("no-follow response = status:%d location:%q", resp.StatusCode, resp.Headers.Get("Location"))
+	}
+	if hopHits.Load() != 1 || finalHits.Load() != 1 {
+		t.Fatalf("redirect-following disabled but redirect followed: hop:%d final:%d", hopHits.Load(), finalHits.Load())
 	}
 }

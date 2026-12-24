@@ -36,6 +36,7 @@ type Config struct {
 	BrowserMaxJobs        int
 	BrowserStartupTimeout time.Duration
 	FetchMaxBytes         int64
+	MirrorFollowRedirects bool
 	MirrorMaxRetries      int
 	MirrorRetryDelay      time.Duration
 	MaxSessions           int
@@ -74,6 +75,7 @@ func DefaultConfig() Config {
 		BrowserMaxJobs:        envInt("CF_BROWSER_MAX_JOBS", 200),
 		BrowserStartupTimeout: time.Duration(envFloat("CF_BROWSER_STARTUP_TIMEOUT", 45) * float64(time.Second)),
 		FetchMaxBytes:         int64(envFloat("CF_FETCH_MAX_BYTES", 52428800)),
+		MirrorFollowRedirects: envBool("CF_MIRROR_FOLLOW_REDIRECTS", true),
 		MirrorMaxRetries:      envInt("CF_MIRROR_MAX_RETRIES", 2),
 		MirrorRetryDelay:      time.Duration(envFloat("CF_MIRROR_RETRY_DELAY", 0.5) * float64(time.Second)),
 		MaxSessions:           envInt("CF_MAX_SESSIONS", 128),

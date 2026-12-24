@@ -134,9 +134,9 @@ Supported methods: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS. Headers:
 - `x-proxy` — optional proxy URL
 - `x-bypass-cache` — `true`/`1`/`yes`/`on` to invalidate cached cookies and solve again
 
-On a cookie cache miss or `x-bypass-cache`, the browser first visits the target URL to clear Cloudflare (just like a normal challenge page visit); the mirrored request itself is then sent with its original method, headers and body through the browser-matched TLS client (httpcloak Firefox fingerprint for Camoufox, Chrome for Chromium overrides). Cached cookies skip the browser visit.
+On a cookie cache miss or `x-bypass-cache`, the browser first visits the target URL to clear Cloudflare (just like a normal challenge page visit); the mirrored request itself is then sent with its original method, headers and body through the browser-matched TLS client (httpcloak Firefox fingerprint for Camoufox, Chrome for Chromium overrides). Cached cookies skip the browser visit. Redirects are followed by default so the mirrored response contains the final status, headers and body; set `CF_MIRROR_FOLLOW_REDIRECTS=false` to return the upstream 3xx response unchanged.
 
-The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cloudflare cookies win on name conflicts), forces the cleared user agent, adds browser-matched default headers where missing, strips `x-hostname`, `x-proxy`, `x-bypass-cache`, `x-auth-token` and `Host`, and sends the request with a matching TLS/HTTP2 fingerprint (`CF_TLS_PROFILE` overrides the automatic preset). Redirects are not followed. Responses keep the upstream status and headers (with `content-encoding: identity` and a corrected `content-length`) and add:
+The server merges fresh Cloudflare cookies with any incoming `Cookie` header (Cloudflare cookies win on name conflicts), forces the cleared user agent, adds browser-matched default headers where missing, strips `x-hostname`, `x-proxy`, `x-bypass-cache`, `x-auth-token` and `Host`, and sends the request with a matching TLS/HTTP2 fingerprint (`CF_TLS_PROFILE` overrides the automatic preset). Responses keep the upstream status and headers (with `content-encoding: identity` and a corrected `content-length`) and add:
 
 - `x-cf-bypasser-version: 3.0.0`
 - `x-processing-time-ms`

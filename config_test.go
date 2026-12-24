@@ -168,3 +168,18 @@ func TestConfigEnvHelpersAndHeaderProfiles(t *testing.T) {
 		t.Fatal("chrome and firefox Accept headers should differ")
 	}
 }
+
+func TestDefaultConfigMirrorFollowRedirects(t *testing.T) {
+	t.Setenv("CF_MIRROR_FOLLOW_REDIRECTS", "")
+	if !DefaultConfig().MirrorFollowRedirects {
+		t.Fatal("mirror requests should follow redirects by default")
+	}
+	t.Setenv("CF_MIRROR_FOLLOW_REDIRECTS", "false")
+	if DefaultConfig().MirrorFollowRedirects {
+		t.Fatal("CF_MIRROR_FOLLOW_REDIRECTS=false should disable redirect following")
+	}
+	t.Setenv("CF_MIRROR_FOLLOW_REDIRECTS", "true")
+	if !DefaultConfig().MirrorFollowRedirects {
+		t.Fatal("CF_MIRROR_FOLLOW_REDIRECTS=true should enable redirect following")
+	}
+}

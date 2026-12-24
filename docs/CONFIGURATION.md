@@ -64,9 +64,12 @@ These environment variables apply to FlareSolverr `POST /v1` requests that do no
 | `CHALLENGE_POLL_SECONDS` | `0.1` | Seconds between challenge title checks and click attempts during an active challenge. DOM verification runs once the challenge title clears. |
 | `CF_TURNSTILE_TIMEOUT` | `30` | Seconds to wait for a Turnstile token. |
 | `CF_TURNSTILE_POLL` | `0.2` | Seconds between Turnstile status checks. |
+| `CF_MIRROR_FOLLOW_REDIRECTS` | `true` | Follow 3xx redirects during mirroring and return the final response. Set `false` to return the upstream 3xx response and its `Location` header unchanged. |
 | `CF_MIRROR_MAX_RETRIES` | `2` | Extra attempts after a mirrored request gets a 403 or a network error. |
 | `CF_MIRROR_RETRY_DELAY` | `0.5` | Seconds between mirror retries. |
 | `CF_MAX_SESSIONS` | `128` | Maximum cached mirror HTTP sessions (LRU, one per `hostname:proxy`). |
+
+Browser navigation, HTTP fast paths, file downloads and egress-IP checks follow redirects automatically. `CF_MIRROR_FOLLOW_REDIRECTS` controls redirect handling for mirroring only.
 
 ## Logging
 

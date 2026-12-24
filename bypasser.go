@@ -220,7 +220,7 @@ func (b *CFBypasser) getExitIP(ctx context.Context, proxy string) string {
 			targetProxy = proxy
 		}
 	}
-	sess, err := newHTTPClientWithPreset(targetProxy, b.cfg.IPCheckTimeout, false, tlsPresetForConfig(b.cfg))
+	sess, err := newHTTPClientWithPreset(targetProxy, b.cfg.IPCheckTimeout, true, tlsPresetForConfig(b.cfg))
 	if err != nil {
 		return ""
 	}
@@ -486,7 +486,7 @@ func decodeBody(body []byte, encoding string) []byte {
 func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[string]string, userAgent, proxyServer, referer string) (*downloadResult, error) {
 	start := time.Now()
 	b.log(ctx, slog.LevelDebug, "downloading redirected file", "url", sanitizeURLForLog(rawURL))
-	sess, err := newHTTPClientWithPreset(proxyServer, b.cfg.DownloadTimeout, false, tlsPresetForConfig(b.cfg))
+	sess, err := newHTTPClientWithPreset(proxyServer, b.cfg.DownloadTimeout, true, tlsPresetForConfig(b.cfg))
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +506,13 @@ func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[st
 		}
 		req.Header.Set("Cookie", strings.Join(parts, "; "))
 	}
-	resp, err := sess.Do(req)
+	var resp *fhttp.Response
+	finalURL := rawURL
+	if hd, ok := sess.(*httpcloakDoer); ok {
+		resp, finalURL, err = hd.doWithFinalURL(req)
+	} else {
+		resp, err = sess.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -527,8 +533,11 @@ func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[st
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	if finalURL == "" {
+		finalURL = rawURL
+	}
 	b.log(ctx, slog.LevelDebug, "file download completed", "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "content_type", ct, "bytes", len(body), "duration_ms", time.Since(start).Milliseconds())
-	return &downloadResult{StatusCode: resp.StatusCode, ContentType: ct, URL: rawURL, Body: body}, nil
+	return &downloadResult{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, Body: body}, nil
 }
 
 // GetOrGenerateCookies returns cached cookies or solves the challenge for rawURL.

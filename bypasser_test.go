@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -720,4 +721,113 @@ func TestGetExitIPRelayedProxy(t *testing.T) {
 	if got := b.getExitIP(context.Background(), proxy); got != "198.51.100.44" {
 		t.Fatalf("relayed getExitIP = %q", got)
 	}
+}
+
+func TestBypasserRedirectsForIPCheckDownloadAndFastPath(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("exit IP follows redirects", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/redirect" {
+				http.Redirect(w, r, "/ip", http.StatusFound)
+				return
+			}
+			fmt.Fprint(w, "198.51.100.77\n")
+		}))
+		defer srv.Close()
+		cfg := DefaultConfig()
+		cfg.IPCheckURL = srv.URL + "/redirect"
+		cfg.IPCheckTimeout = time.Second
+		b := newUnitBypasser(t, cfg)
+		if got := b.getExitIP(ctx, ""); got != "198.51.100.77" {
+			t.Fatalf("getExitIP followed redirect = %q", got)
+		}
+	})
+
+	t.Run("download follows redirects and returns final URL", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/start":
+				http.Redirect(w, r, "/hop", http.StatusFound)
+			case "/hop":
+				http.Redirect(w, r, "/files/doc", http.StatusMovedPermanently)
+			case "/files/doc":
+				w.Header().Set("Content-Type", "application/pdf")
+				_, _ = w.Write([]byte("pdf"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		cfg := DefaultConfig()
+		cfg.DownloadTimeout = time.Second
+		cfg.FetchMaxBytes = 1024
+		b := newUnitBypasser(t, cfg)
+		res, err := b.download(ctx, srv.URL+"/start", map[string]string{"cf_clearance": "tok"}, "UA", "", "https://ref.example/")
+		if err != nil {
+			t.Fatalf("download redirect error: %v", err)
+		}
+		if res.URL != srv.URL+"/files/doc" || res.StatusCode != 200 || res.ContentType != "application/pdf" || string(res.Body) != "pdf" {
+			t.Fatalf("download redirect result = %+v", res)
+		}
+	})
+
+	t.Run("HTML and fetch fast paths follow redirects", func(t *testing.T) {
+		var hopHits, finalHits, fHopHits, fFinalHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/start":
+				http.Redirect(w, r, "/hop", http.StatusFound)
+			case "/hop":
+				hopHits.Add(1)
+				http.Redirect(w, r, "/final", http.StatusMovedPermanently)
+			case "/final":
+				finalHits.Add(1)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("<html><head><title>Final</title></head><body>final</body></html>"))
+			case "/fstart":
+				http.Redirect(w, r, "/fhop", http.StatusFound)
+			case "/fhop":
+				fHopHits.Add(1)
+				http.Redirect(w, r, "/ffinal", http.StatusMovedPermanently)
+			case "/ffinal":
+				fFinalHits.Add(1)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write([]byte("bytes"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = true
+		cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+		cfg.CookieTTL = time.Minute
+		cfg.FetchMaxBytes = 1024
+		b := newUnitBypasser(t, cfg)
+		startURL := srv.URL + "/start"
+		b.Cache.Set(cacheKey(startURL, ""), map[string]string{"cf_clearance": "cached"}, "CachedUA", time.Minute, nil)
+
+		html, err := b.GetOrGenerateHTML(ctx, startURL, "", false)
+		if err != nil || html == nil {
+			t.Fatalf("GetOrGenerateHTML redirect = %+v err=%v", html, err)
+		}
+		if html.StatusCode != 200 || html.URL != srv.URL+"/final" || !strings.Contains(html.HTML, "final") {
+			t.Fatalf("GetOrGenerateHTML redirect result = %+v", html)
+		}
+		if hopHits.Load() != 1 || finalHits.Load() != 1 {
+			t.Fatalf("HTML redirect hits = hop:%d final:%d", hopHits.Load(), finalHits.Load())
+		}
+
+		fetched, err := b.FetchBytes(ctx, srv.URL+"/fstart", "", false)
+		if err != nil || fetched == nil {
+			t.Fatalf("FetchBytes redirect = %+v err=%v", fetched, err)
+		}
+		if fetched.StatusCode != 200 || fetched.URL != srv.URL+"/ffinal" || string(fetched.Body) != "bytes" {
+			t.Fatalf("FetchBytes redirect result = %+v", fetched)
+		}
+		if fHopHits.Load() != 1 || fFinalHits.Load() != 1 {
+			t.Fatalf("fetch redirect hits = hop:%d final:%d", fHopHits.Load(), fFinalHits.Load())
+		}
+	})
 }

@@ -186,6 +186,17 @@ func TestHTMLEndpoint(t *testing.T) {
 		t.Fatal("missing processing time header")
 	}
 
+	f.htmlResp.StatusCode = 521
+	resp = doReq(app, http.MethodGet, "/html?url=https://example.com", nil, nil)
+	data, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 521 || string(data) != "<html>ok</html>" {
+		t.Fatalf("unexpected 521 response: %d %q", resp.StatusCode, data)
+	}
+	if resp.Header.Get("x-cf-bypasser-final-url") != "https://example.com/final" {
+		t.Fatalf("missing 521 headers: %v", resp.Header)
+	}
+
 	f.htmlResp = nil
 	resp = doReq(app, http.MethodGet, "/html?url=https://example.com", nil, nil)
 	if resp.StatusCode != 500 || jsonBody(t, resp)["detail"] != msgBypassFailed {

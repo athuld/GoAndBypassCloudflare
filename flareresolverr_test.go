@@ -251,6 +251,18 @@ func TestFlareV1RequestOptionsAndSolutions(t *testing.T) {
 	}
 
 	fb.fn = func(_ context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
+		return &FlareRequestResult{URL: opts.URL, StatusCode: 521, HTML: "<html>521</html>", UserAgent: "UA"}, nil
+	}
+	_, body = postV1(t, app, map[string]any{"cmd": "request.get", "url": "https://example.com/521"})
+	if body["status"] != "ok" {
+		t.Fatalf("status 521 response = %+v", body)
+	}
+	sol = body["solution"].(map[string]any)
+	if sol["status"].(float64) != 521 || sol["response"] != "<html>521</html>" {
+		t.Fatalf("status 521 solution = %+v", sol)
+	}
+
+	fb.fn = func(_ context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
 		return &FlareRequestResult{
 			URL: opts.URL, HTML: "<html>solved</html>", UserAgent: "UA", ChallengeSolved: true,
 			Cookies:    []CookieInfo{{Name: "cf_clearance", Value: "x"}},
@@ -513,7 +525,7 @@ func TestFlareRequestDoesNotCache521(t *testing.T) {
 	if err != nil || res == nil {
 		t.Fatalf("521 FlareRequest = %+v err=%v", res, err)
 	}
-	if res.StatusCode != 200 || res.HTML != html || res.ChallengeSolved {
+	if res.StatusCode != 521 || res.HTML != html || res.ChallengeSolved {
 		t.Fatalf("unexpected 521 FlareRequest result: %+v", res)
 	}
 	if b.Cache.Len() != 0 {

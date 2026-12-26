@@ -458,6 +458,13 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 	return c.JSON(CookiesResponse{Cookies: cookies, UserAgent: data.UserAgent})
 }
 
+func normalizeHTTPStatus(status int) int {
+	if status == 0 {
+		return http.StatusOK
+	}
+	return status
+}
+
 func (s *Server) handleHTML(c *fiber.Ctx) error {
 	q, ok := s.parseCommonQuery(c, true)
 	if !ok {
@@ -489,7 +496,7 @@ func (s *Server) handleHTML(c *fiber.Ctx) error {
 	c.Set("x-cf-bypasser-user-agent", data.UserAgent)
 	c.Set("x-cf-bypasser-final-url", data.URL)
 	c.Set("x-processing-time-ms", strconv.FormatInt(elapsed, 10))
-	return c.Status(http.StatusOK).SendString(data.HTML)
+	return c.Status(normalizeHTTPStatus(data.StatusCode)).SendString(data.HTML)
 }
 
 func httpContentType(ct string) string {

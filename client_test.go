@@ -340,3 +340,34 @@ func TestClientInvalidBaseURLAndDecodeErrors(t *testing.T) {
 		t.Fatal("scheme-less base URL should fail endpoint parsing")
 	}
 }
+
+func TestClientHTMLUpstreamStatus(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set(HeaderFinalURL, "https://example.com/")
+		w.Header().Set("x-cf-bypasser-user-agent", "UA")
+		w.Header().Set("x-cf-bypasser-cookies", "2")
+		w.WriteHeader(521)
+		io.WriteString(w, "521 page")
+	}))
+	defer srv.Close()
+	got, err := NewClient(srv.URL, "").HTML(ctx, HTMLRequest{URL: "https://example.com"})
+	if err != nil {
+		t.Fatalf("HTML 521 error = %v", err)
+	}
+	if got.StatusCode != 521 || got.HTML != "521 page" || got.FinalURL != "https://example.com/" || got.UserAgent != "UA" || got.CookieCount != 2 {
+		t.Fatalf("HTML 521 response = %+v", got)
+	}
+
+	noHeader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(521)
+		io.WriteString(w, "bad")
+	}))
+	defer noHeader.Close()
+	_, err = NewClient(noHeader.URL, "").HTML(ctx, HTMLRequest{URL: "https://example.com"})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 521 {
+		t.Fatalf("HTML 521 without final-url header error = %v", err)
+	}
+}

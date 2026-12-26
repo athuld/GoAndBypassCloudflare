@@ -235,7 +235,9 @@ func (c *Client) HTML(ctx context.Context, req HTMLRequest) (*HTMLResponse, erro
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, apiError(status, header, body)
+		if header.Get(HeaderFinalURL) == "" {
+			return nil, apiError(status, header, body)
+		}
 	}
 	return &HTMLResponse{
 		HTML:             string(body),

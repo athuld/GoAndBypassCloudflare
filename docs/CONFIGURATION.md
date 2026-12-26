@@ -33,7 +33,7 @@ Caching is enabled by default. Set `CF_CACHE_ENABLED=false` (or `--enable-cache=
 | `CF_CACHE_ENABLED` | `true` | Cache clearance cookies (memory + `cf_cookie_cache.json`), bounded HTML/body responses, and mirror sessions per `hostname:proxy`; enables the HTTP fast path before launching a browser and reuses cached clearance for repeated `/v1` GET requests. Set `false` to disable. Same as `--enable-cache`. |
 | `CF_COOKIE_TTL_MINUTES` | `29` | Lifetime of cached clearance cookies. Keep under ~30 minutes; Cloudflare clearance is short-lived. |
 
-The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
+The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. Only 2xx responses are cached: Cloudflare 521/origin error pages, other non-2xx responses and hard-block pages are not stored, and detecting one clears stale cookie/response cache entries for that URL. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
 
 ## FlareSolverr proxy defaults
 

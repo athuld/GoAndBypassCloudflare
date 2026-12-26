@@ -835,6 +835,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		reload = func(navCtx context.Context) error { return navigate(navCtx) }
 	}
 	if flarePageBlocked(jobCtx, p) {
+		b.InvalidateCookies(opts.URL, opts.Proxy)
 		poison = false
 		return nil, errFlareBlocked
 	}
@@ -849,6 +850,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	res := solveLoadedPage(jobCtx, p, cfg, opts.URL, reload, logf)
 	if !res.Success {
 		if res.Blocked {
+			b.InvalidateCookies(opts.URL, opts.Proxy)
 			poison = false
 			return nil, errFlareBlocked
 		}
@@ -891,7 +893,10 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		}
 	}
 	ua := mustGetUA(jobCtx, session, p)
-	if !opts.Session && b.cfg.CacheEnabled && (opts.Method == "" || strings.EqualFold(opts.Method, "GET")) {
+	if !isCacheableStatus(res.Status) {
+		b.InvalidateCookies(opts.URL, opts.Proxy)
+		b.log(jobCtx, slog.LevelDebug, "flare request response not cached", "url", sanitizeURLForLog(opts.URL), "status_code", res.Status)
+	} else if !opts.Session && b.cfg.CacheEnabled && (opts.Method == "" || strings.EqualFold(opts.Method, "GET")) {
 		cookieMap := flareCookieMap(cookies)
 		if len(cookieMap) == 0 {
 			cookieMap = flareCookieMap(allCookies)

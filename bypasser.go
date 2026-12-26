@@ -741,7 +741,10 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	}
 	if restore && (mode == "html" || mode == "fetch") {
 		if data, ok := b.tryHTTPFastPath(ctx, rawURL, proxy, cachedCookies, cachedUA, mode); ok {
-			if b.cfg.CacheEnabled {
+			if !isCacheableStatus(data.StatusCode) {
+				b.InvalidateCookies(rawURL, proxy)
+				b.log(ctx, slog.LevelDebug, "http fast path response not cached", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode)
+			} else if b.cfg.CacheEnabled {
 				if b.responses != nil {
 					b.responses.Set(respKey, data, b.cfg.CookieTTL)
 				}
@@ -763,6 +766,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	data, cfDetected, err := b.runJob(ctx, mode, rawURL, proxyServer, cachedCookies)
 	if err != nil {
 		if errors.Is(err, ErrCloudflareBlocked) {
+			b.InvalidateCookies(rawURL, proxy)
 			b.log(ctx, slog.LevelWarn, "browser bypass blocked", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err))
 			return nil, err
 		}
@@ -777,7 +781,10 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		b.log(ctx, slog.LevelWarn, "cloudflare detected but cf_clearance missing; discarding result", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", cfDetected, "cookies_count", len(data.Cookies))
 		return nil, nil
 	}
-	if b.cfg.CacheEnabled {
+	if !isCacheableStatus(data.StatusCode) {
+		b.InvalidateCookies(rawURL, proxy)
+		b.log(ctx, slog.LevelDebug, "browser bypass response not cached", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode)
+	} else if b.cfg.CacheEnabled {
 		var exitIP *string
 		if b.cfg.IPCheckEnabled {
 			ip := b.getExitIP(ctx, proxy)
@@ -790,6 +797,10 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		b.log(ctx, slog.LevelDebug, "cookies cached", "cache_key", key, "cookies_count", len(data.Cookies), "ttl", b.cfg.CookieTTL.String(), "ip_checked", b.cfg.IPCheckEnabled)
 	}
 	return data, nil
+}
+
+func isCacheableStatus(status int) bool {
+	return status >= 200 && status < 300
 }
 
 func responseCacheKey(mode, rawURL, proxy string) string {

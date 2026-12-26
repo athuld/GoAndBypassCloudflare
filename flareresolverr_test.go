@@ -387,6 +387,10 @@ func TestFetchQueryParityWithCFBS(t *testing.T) {
 }
 
 func flareSuccessHandler(title, html, finalURL string) fakeCDPHandler {
+	return flareStatusHandler(title, html, finalURL, 200)
+}
+
+func flareStatusHandler(title, html, finalURL string, status int) fakeCDPHandler {
 	cookies := []map[string]any{
 		{"name": "cf_clearance", "value": "token", "domain": ".example.com", "path": "/", "secure": true, "httpOnly": true},
 		{"name": "session", "value": "abc", "domain": "example.com", "path": "/"},
@@ -411,9 +415,9 @@ func flareSuccessHandler(title, html, finalURL string) fakeCDPHandler {
 			switch {
 			case strings.Contains(expr, "performance.getEntriesByType"):
 				if strings.Contains(expr, "outerHTML") {
-					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": 200})}
+					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": status})}
 				}
-				return fakeCDPResult{Result: evalResponse(200)}
+				return fakeCDPResult{Result: evalResponse(status)}
 			case expr == "document.title":
 				return fakeCDPResult{Result: evalResponse(title)}
 			case strings.Contains(expr, "outerHTML"):
@@ -491,6 +495,32 @@ func TestFlareRequestBrowserPathAndCache(t *testing.T) {
 	res3, err := b.FlareRequest(ctx, FlareRequestOptions{URL: opts.URL, Method: "GET", MaxTimeout: 5 * time.Second, ReturnOnlyCookies: true})
 	if err != nil || res3 == nil || res3.HTML != "" || len(res3.Cookies) == 0 {
 		t.Fatalf("FlareRequest returnOnlyCookies = %+v err=%v", res3, err)
+	}
+}
+
+func TestFlareRequestDoesNotCache521(t *testing.T) {
+	html := `<html><head><title>example.com | 521: Web server is down</title></head><body><div id="cf-error-details"><h1>Web server is down</h1><p>The web server is not returning a connection.</p></div></body></html>`
+	cfg := DefaultConfig()
+	cfg.CacheEnabled = true
+	cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+	cfg.CookieTTL = time.Minute
+	cfg.ChallengePoll = 5 * time.Millisecond
+	cfg.ClickCooldown = 5 * time.Millisecond
+	b := startFlareFakeBypasser(t, cfg, flareStatusHandler("example.com | 521: Web server is down", html, "https://example.com/", 521))
+	res, err := b.FlareRequest(context.Background(), FlareRequestOptions{
+		URL: "https://example.com/", Method: "GET", MaxTimeout: 5 * time.Second,
+	})
+	if err != nil || res == nil {
+		t.Fatalf("521 FlareRequest = %+v err=%v", res, err)
+	}
+	if res.StatusCode != 200 || res.HTML != html || res.ChallengeSolved {
+		t.Fatalf("unexpected 521 FlareRequest result: %+v", res)
+	}
+	if b.Cache.Len() != 0 {
+		t.Fatalf("521 FlareRequest wrote cookie cache entries: %d", b.Cache.Len())
+	}
+	if b.responses != nil && b.responses.Len() != 0 {
+		t.Fatalf("521 FlareRequest wrote response cache entries: %d", b.responses.Len())
 	}
 }
 

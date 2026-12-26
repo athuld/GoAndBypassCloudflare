@@ -355,7 +355,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			lastErr = errors.New("mirror request failed")
 		}
 		level := slog.LevelError
-		if isDeterministicErr(lastErr) {
+		if isDeterministicErr(lastErr) || errors.Is(lastErr, ErrCloudflareBlocked) {
 			level = slog.LevelWarn
 		}
 		m.log(ctx, level, "mirror job failed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "proxy", proxyLabel, "duration_ms", time.Since(start).Milliseconds(), "error", safeErrorForLog(lastErr))
@@ -370,6 +370,10 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		cfData, err := m.bypasser.GetOrGenerateCookies(ctx, targetURL, input.Proxy, false)
 		if err != nil {
 			lastErr = err
+			if errors.Is(err, ErrCloudflareBlocked) {
+				logFinalError()
+				return nil, err
+			}
 			if isDeterministicErr(err) {
 				logFinalError()
 				return nil, err
@@ -456,6 +460,13 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			}
 			continue
 		}
+		body = decodeBody(body, resp.Header.Get("Content-Encoding"))
+		if isHardBlockResponse(resp.Header.Get("Content-Type"), body) {
+			lastErr = ErrCloudflareBlocked
+			m.log(ctx, slog.LevelWarn, "mirror response hard block detected", "attempt", attempt+1, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "error", safeErrorForLog(lastErr))
+			logFinalError()
+			return nil, lastErr
+		}
 		if resp.StatusCode == http.StatusForbidden && attempt < maxRetries {
 			m.bypasser.InvalidateCookies(targetURL, input.Proxy)
 			m.log(ctx, slog.LevelWarn, "mirror received 403; invalidating cookies and retrying", "attempt", attempt+1, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "retry_delay_ms", delay.Milliseconds())
@@ -466,7 +477,6 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			}
 			continue
 		}
-		body = decodeBody(body, resp.Header.Get("Content-Encoding"))
 		m.log(ctx, slog.LevelDebug, "mirror job completed", "method", method, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "response_bytes", len(body), "attempt", attempt+1, "reuse_session", reuse, "duration_ms", time.Since(start).Milliseconds())
 		_ = attemptStart
 		return &MirrorResponse{

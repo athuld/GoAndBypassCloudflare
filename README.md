@@ -131,7 +131,7 @@ The CloudflareBypassForScraping routes, parameters and response shapes are prese
 | `GET /openapi.json`, `/docs`, `/redoc` | OpenAPI schema and interactive API docs |
 | `ANY /{path}` with `x-hostname` | Mirror a request through the cleared browser session and browser-matched TLS fingerprint |
 
-Mirroring accepts `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` and `OPTIONS`. Optional headers are `x-proxy` and `x-bypass-cache`. Mirror requests follow redirects by default and return the final response; set `CF_MIRROR_FOLLOW_REDIRECTS=false` to return the upstream 3xx response and `Location` header instead. `x-hostname` mirroring also works on `/`, `/v1`, `/cookies`, `/html`, `/fetch`, `/turnstile` and `/browsers`; `/cache/*`, `/health` and the docs endpoints stay local.
+Mirroring accepts `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` and `OPTIONS`. Optional headers are `x-proxy` and `x-bypass-cache`. Mirror requests follow redirects by default and return the final response; set `CF_MIRROR_FOLLOW_REDIRECTS=false` to return the upstream 3xx response and `Location` header instead. `x-hostname` mirroring also works on `/`, `/v1`, `/cookies`, `/html`, `/fetch`, `/turnstile` and `/browsers`; `/cache/*`, `/health` and the docs endpoints stay local. Explicit Cloudflare WAF blocks fail fast with HTTP `500` and a blocked detail instead of retrying.
 
 Full request and response details are in [docs/USAGE.md](docs/USAGE.md).
 
@@ -201,7 +201,7 @@ flare, err := client.RequestGet(ctx, goandbypasscloudflare.FlareRequest{URL: "ht
 mirrored, err := client.Mirror(ctx, goandbypasscloudflare.MirrorInput{Hostname: "example.com", Path: "/api/data"})
 ```
 
-Methods cover `Health`, `Index`, `Cookies`, `HTML`, `Fetch`, `Turnstile`, `TurnstileGet`, `Browsers`, `CacheStats`, `ClearCache`, `Flare`, `CreateSession`, `ListSessions`, `DestroySession`, `RequestGet`, `RequestPost`, `Mirror`, `OpenAPI`, `Docs` and `Redoc`. API failures return `*APIError` with validation details or the FlareSolverr response attached. See [docs/USAGE.md](docs/USAGE.md#typed-http-client).
+Methods cover `Health`, `Index`, `Cookies`, `HTML`, `Fetch`, `Turnstile`, `TurnstileGet`, `Browsers`, `CacheStats`, `ClearCache`, `Flare`, `CreateSession`, `ListSessions`, `DestroySession`, `RequestGet`, `RequestPost`, `Mirror`, `OpenAPI`, `Docs` and `Redoc`. API failures return `*APIError` with validation details or the FlareSolverr response attached; direct bypass methods and `MirrorRequest` return `ErrCloudflareBlocked` for explicit Cloudflare WAF blocks. See [docs/USAGE.md](docs/USAGE.md#typed-http-client).
 
 ## Configuration
 

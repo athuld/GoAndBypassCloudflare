@@ -358,6 +358,8 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 				result.Cookies = append(result.Cookies, CookieInfo{Name: name, Value: value})
 			}
 			result.AllCookies = append(result.AllCookies, result.Cookies...)
+		} else if errors.Is(fallbackErr, ErrCloudflareBlocked) {
+			err = fallbackErr
 		}
 	} else {
 		err = errors.New("FlareSolverr backend unavailable")
@@ -413,7 +415,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	return writeFlareSuccess(c, start, message, sessionVal, nil, solution)
 }
 
-var errFlareBlocked = errors.New("Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser.")
+var errFlareBlocked = ErrCloudflareBlocked
 
 func flarePageBlocked(ctx context.Context, p *Page) bool {
 	title, html, _, err := p.ContentState(ctx)
@@ -833,6 +835,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		reload = func(navCtx context.Context) error { return navigate(navCtx) }
 	}
 	if flarePageBlocked(jobCtx, p) {
+		poison = false
 		return nil, errFlareBlocked
 	}
 	cfg := b.cfg
@@ -846,6 +849,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	res := solveLoadedPage(jobCtx, p, cfg, opts.URL, reload, logf)
 	if !res.Success {
 		if res.Blocked {
+			poison = false
 			return nil, errFlareBlocked
 		}
 		if jobCtx.Err() != nil {

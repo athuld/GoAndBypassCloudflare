@@ -318,7 +318,7 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 	select {
 	case res = <-ch:
 		if res.err != nil {
-			poison = true
+			poison = !errors.Is(res.err, ErrCloudflareBlocked)
 		}
 	case <-jobCtx.Done():
 		cancel()
@@ -332,7 +332,11 @@ func (b *CFBypasser) runJob(ctx context.Context, mode string, rawURL, proxyServe
 		if poison && strings.Contains(res.err.Error(), "exceeded") {
 			return nil, false, nil
 		}
-		b.log(ctx, slog.LevelError, "browser job failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "duration_ms", time.Since(start).Milliseconds(), "poisoned", poison, "error", safeErrorForLog(res.err))
+		level := slog.LevelError
+		if errors.Is(res.err, ErrCloudflareBlocked) {
+			level = slog.LevelWarn
+		}
+		b.log(ctx, level, "browser job failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "duration_ms", time.Since(start).Milliseconds(), "poisoned", poison, "error", safeErrorForLog(res.err))
 		return nil, false, res.err
 	}
 	attrs := []any{"mode", mode, "url", sanitizeURLForLog(rawURL), "pid", pid, "cf_detected", res.cfDetected, "duration_ms", time.Since(start).Milliseconds()}
@@ -372,7 +376,7 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	if !result.Success {
 		if result.Blocked {
 			b.log(ctx, slog.LevelWarn, "cloudflare hard block detected", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
-			return nil, false, nil
+			return nil, false, ErrCloudflareBlocked
 		}
 		b.log(ctx, slog.LevelWarn, "challenge not solved", "mode", mode, "url", sanitizeURLForLog(rawURL), "cf_detected", result.CFDetected, "status_code", result.Status, "duration_ms", time.Since(ctxStart).Milliseconds())
 		return nil, result.CFDetected, nil
@@ -397,6 +401,10 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 		}
 		data.StatusCode, data.ContentType, data.URL, data.Body = status, ct, finalURL, body
 		b.log(ctx, slog.LevelDebug, "in-page fetch completed", "url", sanitizeURLForLog(rawURL), "final_url", sanitizeURLForLog(finalURL), "status_code", status, "content_type", ct, "bytes", len(body), "duration_ms", time.Since(fetchStart).Milliseconds())
+		if isHardBlockResponse(ct, body) {
+			b.log(ctx, slog.LevelWarn, "cloudflare hard block detected", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", status, "duration_ms", time.Since(ctxStart).Milliseconds())
+			return nil, false, ErrCloudflareBlocked
+		}
 		if strings.HasPrefix(strings.ToLower(ct), "text/html") {
 			fileStart := time.Now()
 			if fileURL := FindFileURL(ctx, p, b.cfg, rawURL, logf, 6*time.Second, 25*time.Second); fileURL != "" {
@@ -540,6 +548,10 @@ func (b *CFBypasser) download(ctx context.Context, rawURL string, cookies map[st
 	if finalURL == "" {
 		finalURL = rawURL
 	}
+	if isHardBlockResponse(ct, body) {
+		b.log(ctx, slog.LevelWarn, "cloudflare hard block detected", "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds())
+		return nil, ErrCloudflareBlocked
+	}
 	b.log(ctx, slog.LevelDebug, "file download completed", "url", sanitizeURLForLog(rawURL), "status_code", resp.StatusCode, "content_type", ct, "bytes", len(body), "duration_ms", time.Since(start).Milliseconds())
 	return &downloadResult{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, Body: body}, nil
 }
@@ -663,6 +675,10 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 		defer session.Dispose()
 		p := session.Page()
 		res := InjectAndSolveTurnstile(jobCtx, p, b.cfg, req, timeout)
+		if res.Blocked {
+			ch <- tsRes{err: ErrCloudflareBlocked}
+			return
+		}
 		if !res.Success || res.Token == "" {
 			ch <- tsRes{tok: nil}
 			return
@@ -677,7 +693,7 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 	poison := false
 	select {
 	case out = <-ch:
-		poison = out.err != nil
+		poison = out.err != nil && !errors.Is(out.err, ErrCloudflareBlocked)
 	case <-jobCtx.Done():
 		poison = true
 		out.err = fmt.Errorf("turnstile job for %s exceeded %s", sanitizeURLForLog(req.URL), total)
@@ -686,6 +702,10 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 	cancel()
 	lease.Release(poison)
 	if out.err != nil {
+		if errors.Is(out.err, ErrCloudflareBlocked) {
+			b.log(ctx, slog.LevelWarn, "cloudflare hard block detected", "mode", "turnstile", "url", sanitizeURLForLog(req.URL), "pid", pid, "duration_ms", time.Since(start).Milliseconds())
+			return nil, out.err
+		}
 		b.log(ctx, slog.LevelError, "turnstile job failed", "url", sanitizeURLForLog(req.URL), "pid", pid, "duration_ms", time.Since(start).Milliseconds(), "error", safeErrorForLog(out.err))
 		return nil, nil
 	}
@@ -742,6 +762,10 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	}
 	data, cfDetected, err := b.runJob(ctx, mode, rawURL, proxyServer, cachedCookies)
 	if err != nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			b.log(ctx, slog.LevelWarn, "browser bypass blocked", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err))
+			return nil, err
+		}
 		b.log(ctx, slog.LevelError, "browser bypass failed", "mode", mode, "url", sanitizeURLForLog(rawURL), "error", safeErrorForLog(err))
 		return nil, nil
 	}
@@ -871,6 +895,10 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 		ct = "application/octet-stream"
 	}
 	lowerCT := strings.ToLower(ct)
+	if isHardBlockResponse(ct, body) {
+		b.log(ctx, slog.LevelDebug, "http fast path hit hard block", "mode", mode, "url", sanitizeURLForLog(rawURL), "duration_ms", time.Since(start).Milliseconds())
+		return nil, false
+	}
 	if mode == "html" || strings.HasPrefix(lowerCT, "text/html") || strings.HasPrefix(lowerCT, "application/xhtml") {
 		htmlStr := string(body)
 		if isChallengeDocument(extractHTMLTitle(htmlStr), htmlStr) {

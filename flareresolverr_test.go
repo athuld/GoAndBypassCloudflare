@@ -522,7 +522,7 @@ func TestFlareRequestErrorScenarios(t *testing.T) {
 		start = time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if data, err := b2.GetOrGenerateCookies(ctx, "https://example.com/", "", true); err != nil || data != nil {
+		if data, err := b2.GetOrGenerateCookies(ctx, "https://example.com/", "", true); !errors.Is(err, errFlareBlocked) || data != nil {
 			t.Fatalf("bypasser hard block result data=%+v err=%v", data, err)
 		}
 		if time.Since(start) > time.Second {

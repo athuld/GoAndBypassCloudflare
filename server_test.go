@@ -561,6 +561,46 @@ func TestMirrorRoutesBypasserError(t *testing.T) {
 	}
 }
 
+func TestCloudflareBlockedResponses(t *testing.T) {
+	blockedText := ErrCloudflareBlocked.Error()
+	f := &fakeBypass{err: ErrCloudflareBlocked, tsResp: &TurnstileToken{Token: "t"}}
+	app, _ := testServer(t, f, &fakeMirror{})
+	for _, path := range []string{
+		"/cookies?url=https://example.com",
+		"/html?url=https://example.com",
+		"/fetch?url=https://example.com/file",
+		"/turnstile?url=https://example.com&sitekey=k",
+	} {
+		resp := doReq(app, http.MethodGet, path, nil, nil)
+		if resp.StatusCode != http.StatusInternalServerError || jsonBody(t, resp)["detail"] != blockedText {
+			t.Fatalf("%s blocked response = %d expected 500 detail %q", path, resp.StatusCode, blockedText)
+		}
+	}
+
+	m := &fakeMirror{err: ErrCloudflareBlocked}
+	mirrorApp, _ := testServer(t, &fakeBypass{}, m)
+	for _, tc := range []struct {
+		path    string
+		headers map[string]string
+	}{
+		{"/some/mirror", map[string]string{"x-hostname": "example.com"}},
+		{"/cookies", map[string]string{"x-hostname": "example.com"}},
+	} {
+		resp := doReq(mirrorApp, http.MethodGet, tc.path, nil, tc.headers)
+		if resp.StatusCode != http.StatusInternalServerError || jsonBody(t, resp)["detail"] != blockedText {
+			t.Fatalf("%s mirror blocked response = %d expected 500 detail %q", tc.path, resp.StatusCode, blockedText)
+		}
+	}
+
+	// FlareSolverr fallback without FlareService propagates the hard block.
+	fb := &fakeBypass{err: ErrCloudflareBlocked}
+	flareApp := NewServer(DefaultConfig(), fb, &fakeMirror{}).Handler()
+	status, body := postV1(t, flareApp, map[string]any{"cmd": "request.get", "url": "https://example.com"})
+	if status != http.StatusInternalServerError || !strings.Contains(body["message"].(string), blockedText) {
+		t.Fatalf("flare fallback blocked response status=%d body=%v", status, body)
+	}
+}
+
 func TestHealthEndpointPublic(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.AuthToken = "top-secret"

@@ -22,6 +22,7 @@ type TurnstileRequest struct {
 // TurnstileResult is returned by the solver; failures carry Error.
 type TurnstileResult struct {
 	Success        bool
+	Blocked        bool
 	Token          string
 	Error          string
 	ElapsedSeconds float64
@@ -214,6 +215,9 @@ func InjectAndSolveTurnstile(ctx context.Context, p *Page, cfg Config, req Turns
 		navTimeout = time.Second
 	}
 	_ = p.Navigate(ctx, req.URL, navTimeout)
+	if title, pageHTML, _, err := p.ContentState(ctx); err == nil && isHardBlockDocument(title, pageHTML) {
+		return TurnstileResult{Success: false, Blocked: true, Error: msgCloudflareBlocked, ElapsedSeconds: time.Since(start).Seconds()}
+	}
 
 	if p.browser.kind == browserKindCamoufox || !fulfilled.Load() {
 		rendered, err := evalString(ctx, "String(Boolean(window.turnstileRendered || window.turnstileToken))")

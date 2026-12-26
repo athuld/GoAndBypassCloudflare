@@ -115,6 +115,12 @@ curl -X POST "http://localhost:8191/turnstile" \
 
 Fields: `url` and `sitekey` are required; `action`, `cdata`, `pagedata` and `proxy` are optional. The browser navigates to the target origin while CDP intercepts the document request and injects a minimal widget page. Interactive checkboxes are found through open/closed shadow roots and same/cross-origin iframes and clicked natively. POST validation failures return `422`; GET validation failures return `400`; solving failures return `500` with `{"detail":"Failed to solve Cloudflare Turnstile challenge"}`.
 
+## Hard Cloudflare blocks
+
+Explicit Cloudflare WAF block pages (`Sorry, you have been blocked`, `Error 1020`, or `Access Denied`/`Attention Required` pages without an active challenge) fail fast instead of polling, clicking or retrying. `/cookies`, `/html`, `/fetch`, `/turnstile` and mirrored routes return `500` with `{"detail":"Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser."}`; FlareSolverr `/v1` returns the same message in its error response. Mirroring stops immediately when cookie generation or an upstream response is a hard block, without retrying or invalidating cookies.
+
+Real Cloudflare challenges are never classified as hard blocks when active challenge signals are present (challenge scripts, `_cf_chl_opt`, solvable challenge IDs, Turnstile widget markup or challenge markers). Go callers can test `errors.Is(err, goandbypasscloudflare.ErrCloudflareBlocked)`.
+
 ## Request mirroring — any method on `/{path}`
 
 Point your client at this server and pass the target host in `x-hostname`:
@@ -305,6 +311,6 @@ mirrored, err := client.Mirror(ctx, goandbypasscloudflare.MirrorInput{
 })
 ```
 
-Exported types include `HealthResponse`, `ErrorResponse`, `ValidationErrorResponse`, `CookiesRequest`, `CookiesResponse`, `HTMLRequest`, `HTMLResponse`, `FetchRequest`, `FetchResponse`, `TurnstileRequest`, `TurnstileResponse`, `CacheClearResponse`, `CacheStats`, `PoolStats`, `FlareRequest`, `FlareResponse`, `FlareSolution`, `FlareProxy`, `FlareIndexResponse`, `MirrorInput` and `MirrorResponse`. API errors return `*APIError` with `StatusCode`, `Detail`, `Validation`, `Flare`, `Header` and raw `Body`. Fetch and mirror return upstream non-2xx responses in their typed result instead of an error. `MirrorResponse.Body` is a `MirrorBody` (`[]byte` with a `String()` method) for binary-safe zero-copy storage; `FetchResponse.Body` remains `[]byte`.
+Exported types include `HealthResponse`, `ErrorResponse`, `ValidationErrorResponse`, `CookiesRequest`, `CookiesResponse`, `HTMLRequest`, `HTMLResponse`, `FetchRequest`, `FetchResponse`, `TurnstileRequest`, `TurnstileResponse`, `CacheClearResponse`, `CacheStats`, `PoolStats`, `FlareRequest`, `FlareResponse`, `FlareSolution`, `FlareProxy`, `FlareIndexResponse`, `MirrorInput` and `MirrorResponse`. API errors return `*APIError` with `StatusCode`, `Detail`, `Validation`, `Flare`, `Header` and raw `Body`. Direct bypass methods and `MirrorRequest` return `ErrCloudflareBlocked` for explicit WAF blocks. Fetch and mirror return upstream non-2xx responses in their typed result instead of an error, except hard-block pages. `MirrorResponse.Body` is a `MirrorBody` (`[]byte` with a `String()` method) for binary-safe zero-copy storage; `FetchResponse.Body` remains `[]byte`.
 
 `Start`, `Server.Start` and the CLI default to `0.0.0.0:8191`, matching FlareSolverr. Use `DefaultHost`, `DefaultPort`, `DefaultListenAddr` and `DefaultBaseURL` for configuration in Go code. Passing an empty address to `Start` or `Server.Start` uses `DefaultListenAddr`.

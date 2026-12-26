@@ -359,6 +359,65 @@ func TestMirrorRetries(t *testing.T) {
 			t.Fatalf("bypass cache did not invalidate: %v err=%v", fb.invalidated, err)
 		}
 	})
+
+	t.Run("hard block cookie error fails fast without retry", func(t *testing.T) {
+		fb := &fakeBypass{err: errFlareBlocked}
+		attempts := 0
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) {
+			attempts++
+			return &fakeDoer{}, nil
+		})
+		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if !errors.Is(err, errFlareBlocked) || resp != nil || fb.calls != 1 || attempts != 0 {
+			t.Fatalf("hard block cookie error resp=%v err=%v calls=%d factory=%d", resp, err, fb.calls, attempts)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"hard block 403 response fails fast", 403},
+		{"hard block 200 response fails fast", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+			attempts := 0
+			body := `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1><p>You are unable to access supjav.com</p></div></body></html>`
+			doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+				attempts++
+				return &fhttp.Response{
+					StatusCode: tc.status,
+					Header:     fhttp.Header{"Content-Type": {"text/html; charset=utf-8"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}}
+			m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) { return doer, nil })
+			resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+			if !errors.Is(err, errFlareBlocked) || resp != nil || attempts != 1 || len(fb.invalidated) != 0 {
+				t.Fatalf("hard block response resp=%v err=%v attempts=%d invalidated=%v", resp, err, attempts, fb.invalidated)
+			}
+		})
+	}
+
+	t.Run("403 active challenge is not misclassified as hard block", func(t *testing.T) {
+		fb := &fakeBypass{cookiesResp: &BrowserData{Cookies: map[string]string{"cf_clearance": "cf"}, UserAgent: "UA"}}
+		attempts := 0
+		body := `<html><head><title>Attention Required! | Cloudflare</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></head><body><div id="turnstile-wrapper"><input name="cf-turnstile-response">Sorry, you have been blocked</div></body></html>`
+		doer := &fakeDoer{do: func(req *fhttp.Request) (*fhttp.Response, error) {
+			attempts++
+			return &fhttp.Response{
+				StatusCode: 403,
+				Header:     fhttp.Header{"Content-Type": {"text/html; charset=utf-8"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}}
+		m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) { return doer, nil })
+		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
+		if err != nil || resp == nil || resp.StatusCode != 403 || attempts != 3 || len(fb.invalidated) != 2 {
+			t.Fatalf("active challenge 403 resp=%v err=%v attempts=%d invalidated=%v", resp, err, attempts, fb.invalidated)
+		}
+	})
 }
 
 type failingReader struct{}

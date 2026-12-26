@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -541,6 +542,139 @@ func TestBypasserBrowserJobModesAndTurnstile(t *testing.T) {
 	}
 }
 
+func TestBypasserHardBlockFailFast(t *testing.T) {
+	wafTitle := "Attention Required! | Cloudflare"
+	wafHTML := `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1><p>You are unable to access supjav.com</p></div></body></html>`
+	activeChallengeHTML := `<html><head><title>Attention Required! | Cloudflare</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></head><body><div id="turnstile-wrapper"><input name="cf-turnstile-response"></div></body></html>`
+	baseCfg := func() Config {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = false
+		cfg.HTMLSettleRounds = 0
+		cfg.ChallengePoll = 5 * time.Millisecond
+		cfg.ClickCooldown = 5 * time.Millisecond
+		cfg.TurnstilePoll = 5 * time.Millisecond
+		cfg.ChallengeTimeout = 5 * time.Second
+		cfg.JobTimeout = 2 * time.Second
+		return cfg
+	}
+	runBlocked := func(t *testing.T, call func(*CFBypasser, context.Context) error) {
+		t.Helper()
+		cfg := baseCfg()
+		handler := bypassBrowserHandler(wafTitle, wafHTML, "https://example.com/", "", "")
+		b := startFlareFakeBypasser(t, cfg, handler)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := call(b, ctx)
+		if !errors.Is(err, errFlareBlocked) {
+			t.Fatalf("expected hard block error, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("hard block did not fail fast: %v", elapsed)
+		}
+	}
+
+	t.Run("cookies", func(t *testing.T) {
+		runBlocked(t, func(b *CFBypasser, ctx context.Context) error {
+			data, err := b.GetOrGenerateCookies(ctx, "https://example.com/page", "", true)
+			if data != nil {
+				t.Fatalf("cookies hard block returned data: %+v", data)
+			}
+			return err
+		})
+	})
+	t.Run("html", func(t *testing.T) {
+		runBlocked(t, func(b *CFBypasser, ctx context.Context) error {
+			data, err := b.GetOrGenerateHTML(ctx, "https://example.com/page", "", true)
+			if data != nil {
+				t.Fatalf("html hard block returned data: %+v", data)
+			}
+			return err
+		})
+	})
+	t.Run("fetch", func(t *testing.T) {
+		runBlocked(t, func(b *CFBypasser, ctx context.Context) error {
+			data, err := b.FetchBytes(ctx, "https://example.com/file", "", true)
+			if data != nil {
+				t.Fatalf("fetch hard block returned data: %+v", data)
+			}
+			return err
+		})
+	})
+	t.Run("turnstile", func(t *testing.T) {
+		runBlocked(t, func(b *CFBypasser, ctx context.Context) error {
+			tok, err := b.GetTurnstileToken(ctx, TurnstileRequest{URL: "https://example.com/login", SiteKey: "key"}, 500*time.Millisecond)
+			if tok != nil {
+				t.Fatalf("turnstile hard block returned token: %+v", tok)
+			}
+			return err
+		})
+	})
+
+	t.Run("in-page fetch hard block", func(t *testing.T) {
+		cfg := baseCfg()
+		normal := bypassBrowserHandler("Example Domain", "<html><body>normal</body></html>", "https://example.com/", "", "")
+		fetchPayload := map[string]any{
+			"status": 403, "type": "text/html; charset=utf-8", "url": "https://example.com/file",
+			"body": base64.StdEncoding.EncodeToString([]byte(wafHTML)),
+		}
+		fetchJSON, _ := json.Marshal(fetchPayload)
+		handler := func(req fakeCDPRequest) fakeCDPResult {
+			if req.Method == "Runtime.evaluate" {
+				expr, _ := paramsMap(req.Params)["expression"].(string)
+				if strings.Contains(expr, "fetch(") {
+					return fakeCDPResult{Result: evalResponse(string(fetchJSON))}
+				}
+			}
+			return normal(req)
+		}
+		b := startFlareFakeBypasser(t, cfg, handler)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		data, err := b.FetchBytes(ctx, "https://example.com/file", "", true)
+		if !errors.Is(err, errFlareBlocked) || data != nil {
+			t.Fatalf("in-page fetch hard block data=%+v err=%v", data, err)
+		}
+	})
+
+	t.Run("download hard block", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(wafHTML))
+		}))
+		defer srv.Close()
+		cfg := baseCfg()
+		cfg.DownloadTimeout = time.Second
+		cfg.FetchMaxBytes = 1024
+		b := newUnitBypasser(t, cfg)
+		res, err := b.download(context.Background(), srv.URL+"/file", nil, "UA", "", "https://example.com/")
+		if !errors.Is(err, errFlareBlocked) || res != nil {
+			t.Fatalf("download hard block res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("active challenge is not a hard block", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.ChallengeTimeout = 25 * time.Millisecond
+		handler := bypassBrowserHandler("Attention Required! | Cloudflare", activeChallengeHTML, "https://example.com/", "", "")
+		b := startFlareFakeBypasser(t, cfg, handler)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		data, err := b.GetOrGenerateHTML(ctx, "https://example.com/blocked", "", true)
+		if err != nil || data != nil {
+			t.Fatalf("active challenge should stay unresolved, data=%+v err=%v", data, err)
+		}
+		cfgTurnstile := baseCfg()
+		handler = bypassBrowserHandler("Attention Required! | Cloudflare", activeChallengeHTML, "https://example.com/", "turnstile-token", "")
+		tb := startFlareFakeBypasser(t, cfgTurnstile, handler)
+		tok, err := tb.GetTurnstileToken(ctx, TurnstileRequest{URL: "https://example.com/login", SiteKey: "key"}, time.Second)
+		if err != nil || tok == nil || tok.Token != "turnstile-token" {
+			t.Fatalf("active turnstile challenge misclassified: tok=%+v err=%v", tok, err)
+		}
+	})
+}
+
 func TestBypasserBrowserCacheAndErrorPaths(t *testing.T) {
 	// Cache + IP check after browser jobs.
 	ipServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -664,6 +798,9 @@ func TestHTTPFastPathAdditionalBranches(t *testing.T) {
 		case "/notype":
 			w.Header()["Content-Type"] = nil
 			w.Write([]byte("ok"))
+		case "/waf":
+			w.Header().Set("Content-Type", "text/plain")
+			w.Write([]byte(`<html><head><title>Attention Required! | Cloudflare</title></head><body>Sorry, you have been blocked</body></html>`))
 		default:
 			w.Header().Set("Content-Type", "text/html")
 			w.Write([]byte("<html><head><title>Fast</title></head><body>ok</body></html>"))
@@ -674,6 +811,10 @@ func TestHTTPFastPathAdditionalBranches(t *testing.T) {
 		if data, ok := b.tryHTTPFastPath(ctx, srv.URL+path, "", nil, "", "fetch"); ok || data != nil {
 			t.Fatalf("%s should be rejected: %+v", path, data)
 		}
+	}
+	// A hard-block response is never returned as successful fast-path data.
+	if data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/waf", "", nil, "", "fetch"); ok || data != nil {
+		t.Fatalf("waf fast path should be rejected: %+v", data)
 	}
 	// gzip body decompresses and default UA is supplied when cached UA is empty.
 	data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/gzip", "", nil, "", "fetch")

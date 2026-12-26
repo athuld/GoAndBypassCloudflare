@@ -3,11 +3,15 @@ package goandbypasscloudflare
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// ErrCloudflareBlocked indicates Cloudflare served an explicit WAF block page.
+var ErrCloudflareBlocked = errors.New(msgCloudflareBlocked)
 
 var blockMarkers = []string{"sorry, you have been blocked", "you have been blocked", "error 1020"}
 
@@ -98,6 +102,18 @@ func isHardBlockDocument(title, html string) bool {
 		}
 	}
 	return isHardBlockTitle(title)
+}
+
+func isHardBlockResponse(contentType string, body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if ct != "" && !strings.Contains(ct, "html") && !strings.HasPrefix(ct, "text/") {
+		return false
+	}
+	html := string(body)
+	return isHardBlockDocument(extractHTMLTitle(html), html)
 }
 
 func isChallengeDocument(title, html string) bool {

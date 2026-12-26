@@ -20,15 +20,16 @@ import (
 )
 
 const (
-	msgMissingURL     = "url parameter is required when x-hostname header is not present"
-	msgUnsafeURL      = "Invalid or unsafe URL - localhost and private IPs are not allowed"
-	msgInvalidProxy   = "Proxy must start with http://, https://, socks4://, or socks5://"
-	msgBypassFailed   = "Failed to bypass Cloudflare protection"
-	msgInternalError  = "Internal server error"
-	msgMirrorHostname = "x-hostname header is required for request mirroring"
-	msgMirrorUnsafe   = "Invalid or unsafe hostname - localhost and private IPs are not allowed"
-	msgMirrorProxy    = "x-proxy must start with http://, https://, socks4://, or socks5://"
-	msgTurnstileFail  = "Failed to solve Cloudflare Turnstile challenge"
+	msgMissingURL        = "url parameter is required when x-hostname header is not present"
+	msgUnsafeURL         = "Invalid or unsafe URL - localhost and private IPs are not allowed"
+	msgInvalidProxy      = "Proxy must start with http://, https://, socks4://, or socks5://"
+	msgBypassFailed      = "Failed to bypass Cloudflare protection"
+	msgCloudflareBlocked = "Cloudflare has blocked this request. Probably your IP is banned for this site, check in your web browser."
+	msgInternalError     = "Internal server error"
+	msgMirrorHostname    = "x-hostname header is required for request mirroring"
+	msgMirrorUnsafe      = "Invalid or unsafe hostname - localhost and private IPs are not allowed"
+	msgMirrorProxy       = "x-proxy must start with http://, https://, socks4://, or socks5://"
+	msgTurnstileFail     = "Failed to solve Cloudflare Turnstile challenge"
 )
 
 // BypassService is the browser-backed backend used by the HTTP server.
@@ -438,6 +439,10 @@ func (s *Server) handleCookies(c *fiber.Ctx) error {
 	s.log(ctx, slog.LevelDebug, "cookies request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "retries", q.retries)
 	data, err := s.bypasser.GetOrGenerateCookies(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			s.log(ctx, slog.LevelWarn, "cookies request blocked", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+			return detail(c, http.StatusInternalServerError, msgCloudflareBlocked)
+		}
 		s.log(ctx, slog.LevelError, "cookies request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
@@ -466,6 +471,10 @@ func (s *Server) handleHTML(c *fiber.Ctx) error {
 	s.log(ctx, slog.LevelDebug, "html request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache, "retries", q.retries)
 	data, err := s.bypasser.GetOrGenerateHTML(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			s.log(ctx, slog.LevelWarn, "html request blocked", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+			return detail(c, http.StatusInternalServerError, msgCloudflareBlocked)
+		}
 		s.log(ctx, slog.LevelError, "html request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
@@ -508,6 +517,10 @@ func (s *Server) handleFetch(c *fiber.Ctx) error {
 	s.log(ctx, slog.LevelDebug, "fetch request received", "url", sanitizeURLForLog(q.url), "proxy", safeProxyForLog(q.proxy), "bypass_cache", q.bypassCache)
 	data, err := s.bypasser.FetchBytes(ctx, q.url, q.proxy, q.bypassCache)
 	if err != nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			s.log(ctx, slog.LevelWarn, "fetch request blocked", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+			return detail(c, http.StatusInternalServerError, msgCloudflareBlocked)
+		}
 		s.log(ctx, slog.LevelError, "fetch request failed", "url", sanitizeURLForLog(q.url), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgInternalError)
 	}
@@ -674,6 +687,10 @@ func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
 	s.log(ctx, slog.LevelDebug, "turnstile solve started", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy))
 	data, err := s.bypasser.GetTurnstileToken(ctx, req, 0)
 	if err != nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			s.log(ctx, slog.LevelWarn, "turnstile solve blocked", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+			return detail(c, http.StatusInternalServerError, msgCloudflareBlocked)
+		}
 		s.log(ctx, slog.LevelError, "turnstile solve failed", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		return detail(c, http.StatusInternalServerError, msgTurnstileFail)
 	}
@@ -756,6 +773,10 @@ func (s *Server) mirrorFromRoute(c *fiber.Ctx) error {
 	}
 	resp, err := s.mirror.MirrorRequest(ctx, input)
 	if err != nil || resp == nil {
+		if errors.Is(err, ErrCloudflareBlocked) {
+			s.log(ctx, slog.LevelWarn, "mirror request blocked", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
+			return detail(c, http.StatusInternalServerError, msgCloudflareBlocked)
+		}
 		if err != nil {
 			s.log(ctx, slog.LevelError, "mirror request failed", "method", input.Method, "hostname", hostname, "path", truncateLogValue(requestPath, 1024), "error", safeErrorForLog(err), "duration_ms", time.Since(start).Milliseconds())
 		} else {

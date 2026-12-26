@@ -353,7 +353,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	} else if method == "GET" {
 		data, fallbackErr := s.bypasser.GetOrGenerateHTML(ctx, req.URL, proxy, true)
 		if fallbackErr == nil && data != nil {
-			result = &FlareRequestResult{URL: data.URL, StatusCode: 200, HTML: data.HTML, UserAgent: data.UserAgent, Cookies: []CookieInfo{}, AllCookies: []CookieInfo{}}
+			result = &FlareRequestResult{URL: data.URL, StatusCode: normalizeHTTPStatus(data.StatusCode), HTML: data.HTML, UserAgent: data.UserAgent, Cookies: []CookieInfo{}, AllCookies: []CookieInfo{}}
 			for name, value := range data.Cookies {
 				result.Cookies = append(result.Cookies, CookieInfo{Name: name, Value: value})
 			}
@@ -387,7 +387,7 @@ func (s *Server) handleFlareV1(c *fiber.Ctx) error {
 	html := result.HTML
 	solution := &FlareSolution{
 		URL:            result.URL,
-		Status:         200,
+		Status:         normalizeHTTPStatus(result.StatusCode),
 		Headers:        map[string]any{},
 		Response:       &html,
 		Cookies:        cookies,
@@ -670,7 +670,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		b.log(ctx, slog.LevelInfo, "flare session request served from cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
 		return &FlareRequestResult{
 			URL:        data.URL,
-			StatusCode: 200,
+			StatusCode: normalizeHTTPStatus(data.StatusCode),
 			HTML:       html,
 			Cookies:    details,
 			AllCookies: all,
@@ -711,7 +711,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 			b.log(ctx, slog.LevelInfo, "flare request served from response cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(finalURL), "bytes", len(html))
 			return &FlareRequestResult{
 				URL:        finalURL,
-				StatusCode: 200,
+				StatusCode: normalizeHTTPStatus(cachedResp.StatusCode),
 				HTML:       html,
 				Cookies:    details,
 				AllCookies: all,
@@ -835,6 +835,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		reload = func(navCtx context.Context) error { return navigate(navCtx) }
 	}
 	if flarePageBlocked(jobCtx, p) {
+		b.InvalidateCookies(opts.URL, opts.Proxy)
 		poison = false
 		return nil, errFlareBlocked
 	}
@@ -849,6 +850,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	res := solveLoadedPage(jobCtx, p, cfg, opts.URL, reload, logf)
 	if !res.Success {
 		if res.Blocked {
+			b.InvalidateCookies(opts.URL, opts.Proxy)
 			poison = false
 			return nil, errFlareBlocked
 		}
@@ -891,7 +893,11 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		}
 	}
 	ua := mustGetUA(jobCtx, session, p)
-	if !opts.Session && b.cfg.CacheEnabled && (opts.Method == "" || strings.EqualFold(opts.Method, "GET")) {
+	finalStatus := normalizeHTTPStatus(res.Status)
+	if !isCacheableStatus(finalStatus) {
+		b.InvalidateCookies(opts.URL, opts.Proxy)
+		b.log(jobCtx, slog.LevelDebug, "flare request response not cached", "url", sanitizeURLForLog(opts.URL), "status_code", finalStatus)
+	} else if !opts.Session && b.cfg.CacheEnabled && (opts.Method == "" || strings.EqualFold(opts.Method, "GET")) {
 		cookieMap := flareCookieMap(cookies)
 		if len(cookieMap) == 0 {
 			cookieMap = flareCookieMap(allCookies)
@@ -904,7 +910,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		b.Cache.SetDetailed(cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
 		if !opts.ReturnOnlyCookies && b.responses != nil {
 			b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
-				HTML: pageHTML, URL: finalURL, StatusCode: 200, UserAgent: ua, Cookies: cookieMap,
+				HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, Cookies: cookieMap,
 			}, b.cfg.CookieTTL)
 		}
 		b.log(jobCtx, slog.LevelDebug, "flare request cookies cached", "cache_key", cacheKey(opts.URL, opts.Proxy), "cookies_count", len(cookieMap), "all_cookies_count", len(allCookies))
@@ -912,7 +918,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	poison = false
 	return &FlareRequestResult{
 		URL:             finalURL,
-		StatusCode:      200,
+		StatusCode:      finalStatus,
 		HTML:            pageHTML,
 		Cookies:         cookies,
 		AllCookies:      allCookies,

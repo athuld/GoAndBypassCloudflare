@@ -452,12 +452,16 @@ var (
 )
 
 func bypassBrowserHandler(title, html, finalURL, token, fetchBody string) fakeCDPHandler {
+	return bypassBrowserStatusHandler(title, html, finalURL, token, fetchBody, 200)
+}
+
+func bypassBrowserStatusHandler(title, html, finalURL, token, fetchBody string, status int) fakeCDPHandler {
 	cookies := []map[string]any{
 		{"name": "cf_clearance", "value": "tok", "domain": ".example.com", "path": "/", "secure": true},
 		{"name": "session", "value": "abc", "domain": "example.com", "path": "/"},
 	}
 	fetchPayload := map[string]any{
-		"status": 200, "type": "application/json", "url": finalURL,
+		"status": status, "type": "application/json", "url": finalURL,
 		"body": base64.StdEncoding.EncodeToString([]byte(fetchBody)),
 	}
 	fetchJSON, _ := json.Marshal(fetchPayload)
@@ -480,9 +484,9 @@ func bypassBrowserHandler(title, html, finalURL, token, fetchBody string) fakeCD
 			switch {
 			case strings.Contains(expr, "performance.getEntriesByType"):
 				if strings.Contains(expr, "outerHTML") {
-					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": 200})}
+					return fakeCDPResult{Result: evalResponse(map[string]any{"title": title, "html": html, "status": status})}
 				}
-				return fakeCDPResult{Result: evalResponse(200)}
+				return fakeCDPResult{Result: evalResponse(status)}
 			case expr == "document.title":
 				return fakeCDPResult{Result: evalResponse(title)}
 			case expr == "document.readyState":
@@ -671,6 +675,98 @@ func TestBypasserHardBlockFailFast(t *testing.T) {
 		tok, err := tb.GetTurnstileToken(ctx, TurnstileRequest{URL: "https://example.com/login", SiteKey: "key"}, time.Second)
 		if err != nil || tok == nil || tok.Token != "turnstile-token" {
 			t.Fatalf("active turnstile challenge misclassified: tok=%+v err=%v", tok, err)
+		}
+	})
+}
+
+func TestBypasserDoesNotCacheErrorPages(t *testing.T) {
+	newCacheCfg := func() Config {
+		cfg := DefaultConfig()
+		cfg.CacheEnabled = true
+		cfg.CacheFile = filepath.Join(t.TempDir(), "cache.json")
+		cfg.CookieTTL = time.Minute
+		cfg.HTMLSettleRounds = 0
+		cfg.ChallengePoll = 5 * time.Millisecond
+		cfg.ClickCooldown = 5 * time.Millisecond
+		cfg.JobTimeout = 2 * time.Second
+		return cfg
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(521)
+		fmt.Fprint(w, "<html><body>521</body></html>")
+	}))
+	defer origin.Close()
+	errorURL := origin.URL + "/"
+	const errorTitle = "example.com | 521: Web server is down"
+	const errorHTML = `<html><head><title>example.com | 521: Web server is down</title></head><body><div id="cf-error-details"><h1>Web server is down</h1><p>The web server is not returning a connection.</p></div></body></html>`
+	ctx := context.Background()
+
+	t.Run("html 521 is not cached", func(t *testing.T) {
+		b := startFlareFakeBypasser(t, newCacheCfg(), bypassBrowserStatusHandler(errorTitle, errorHTML, errorURL, "tok", "", 521))
+		data, err := b.GetOrGenerateHTML(ctx, errorURL, "", false)
+		if err != nil || data == nil || data.StatusCode != 521 || data.HTML != errorHTML {
+			t.Fatalf("521 html result = %+v err=%v", data, err)
+		}
+		if b.Cache.Len() != 0 {
+			t.Fatalf("521 page wrote cookie cache entries: %d", b.Cache.Len())
+		}
+		if b.responses != nil && b.responses.Len() != 0 {
+			t.Fatalf("521 page wrote response cache entries: %d", b.responses.Len())
+		}
+	})
+
+	t.Run("cookies 521 is not cached", func(t *testing.T) {
+		b := startFlareFakeBypasser(t, newCacheCfg(), bypassBrowserStatusHandler(errorTitle, errorHTML, errorURL, "tok", "", 521))
+		data, err := b.GetOrGenerateCookies(ctx, errorURL, "", false)
+		if err != nil || data == nil || data.StatusCode != 521 {
+			t.Fatalf("521 cookies result = %+v err=%v", data, err)
+		}
+		if b.Cache.Len() != 0 {
+			t.Fatalf("521 cookies wrote cookie cache entries: %d", b.Cache.Len())
+		}
+		if b.responses != nil && b.responses.Len() != 0 {
+			t.Fatalf("521 cookies wrote response cache entries: %d", b.responses.Len())
+		}
+	})
+
+	t.Run("521 response invalidates stale cache entries", func(t *testing.T) {
+		b := startFlareFakeBypasser(t, newCacheCfg(), bypassBrowserStatusHandler(errorTitle, errorHTML, errorURL, "tok", "", 521))
+		b.Cache.Set(cacheKey(errorURL, ""), map[string]string{"cf_clearance": "old"}, "OldUA", time.Minute, nil)
+		if b.responses != nil {
+			b.responses.Set(responseCacheKey("html", errorURL, ""), &BrowserData{HTML: "<html>old</html>", StatusCode: 200}, time.Minute)
+			b.responses.Set(responseCacheKey("fetch", errorURL, ""), &BrowserData{Body: []byte("old"), StatusCode: 200}, time.Minute)
+			b.responses.Set(responseCacheKey("flare", errorURL, ""), &BrowserData{HTML: "<html>old</html>", StatusCode: 200}, time.Minute)
+		}
+		data, err := b.GetOrGenerateHTML(ctx, errorURL, "", true)
+		if err != nil || data == nil || data.StatusCode != 521 {
+			t.Fatalf("521 stale cache result = %+v err=%v", data, err)
+		}
+		if b.Cache.Len() != 0 {
+			t.Fatalf("stale cookie cache entries remain: %d", b.Cache.Len())
+		}
+		if b.responses != nil && b.responses.Len() != 0 {
+			t.Fatalf("stale response cache entries remain: %d", b.responses.Len())
+		}
+	})
+
+	t.Run("hard block invalidates stale cache entries", func(t *testing.T) {
+		const wafHTML = `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1></div></body></html>`
+		b := startFlareFakeBypasser(t, newCacheCfg(), bypassBrowserStatusHandler("Attention Required! | Cloudflare", wafHTML, errorURL, "", "", 403))
+		b.Cache.Set(cacheKey(errorURL, ""), map[string]string{"cf_clearance": "old"}, "OldUA", time.Minute, nil)
+		if b.responses != nil {
+			b.responses.Set(responseCacheKey("html", errorURL, ""), &BrowserData{HTML: "<html>old</html>", StatusCode: 200}, time.Minute)
+			b.responses.Set(responseCacheKey("fetch", errorURL, ""), &BrowserData{Body: []byte("old"), StatusCode: 200}, time.Minute)
+			b.responses.Set(responseCacheKey("flare", errorURL, ""), &BrowserData{HTML: "<html>old</html>", StatusCode: 200}, time.Minute)
+		}
+		data, err := b.GetOrGenerateHTML(ctx, errorURL, "", true)
+		if !errors.Is(err, ErrCloudflareBlocked) || data != nil {
+			t.Fatalf("hard block result = %+v err=%v", data, err)
+		}
+		if b.Cache.Len() != 0 {
+			t.Fatalf("stale cookie cache entries remain after hard block: %d", b.Cache.Len())
+		}
+		if b.responses != nil && b.responses.Len() != 0 {
+			t.Fatalf("stale response cache entries remain after hard block: %d", b.responses.Len())
 		}
 	})
 }

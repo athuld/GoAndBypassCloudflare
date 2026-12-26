@@ -368,8 +368,8 @@ func TestMirrorRetries(t *testing.T) {
 			return &fakeDoer{}, nil
 		})
 		resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
-		if !errors.Is(err, errFlareBlocked) || resp != nil || fb.calls != 1 || attempts != 0 {
-			t.Fatalf("hard block cookie error resp=%v err=%v calls=%d factory=%d", resp, err, fb.calls, attempts)
+		if !errors.Is(err, errFlareBlocked) || resp != nil || fb.calls != 1 || attempts != 0 || len(fb.invalidated) != 1 || fb.invalidated[0] != "https://example.com/" {
+			t.Fatalf("hard block cookie error resp=%v err=%v calls=%d factory=%d invalidated=%v", resp, err, fb.calls, attempts, fb.invalidated)
 		}
 	})
 
@@ -394,7 +394,7 @@ func TestMirrorRetries(t *testing.T) {
 			}}
 			m := newFakeMirror(t, cfg, fb, func(string) (mirrorDoer, error) { return doer, nil })
 			resp, err := m.MirrorRequest(context.Background(), MirrorInput{Hostname: "example.com", Path: "/"})
-			if !errors.Is(err, errFlareBlocked) || resp != nil || attempts != 1 || len(fb.invalidated) != 0 {
+			if !errors.Is(err, errFlareBlocked) || resp != nil || attempts != 1 || len(fb.invalidated) != 1 || fb.invalidated[0] != "https://example.com/" {
 				t.Fatalf("hard block response resp=%v err=%v attempts=%d invalidated=%v", resp, err, attempts, fb.invalidated)
 			}
 		})

@@ -371,6 +371,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		if err != nil {
 			lastErr = err
 			if errors.Is(err, ErrCloudflareBlocked) {
+				m.bypasser.InvalidateCookies(targetURL, input.Proxy)
 				logFinalError()
 				return nil, err
 			}
@@ -463,6 +464,7 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 		body = decodeBody(body, resp.Header.Get("Content-Encoding"))
 		if isHardBlockResponse(resp.Header.Get("Content-Type"), body) {
 			lastErr = ErrCloudflareBlocked
+			m.bypasser.InvalidateCookies(targetURL, input.Proxy)
 			m.log(ctx, slog.LevelWarn, "mirror response hard block detected", "attempt", attempt+1, "hostname", input.Hostname, "path", truncateLogValue(input.Path, 1024), "status_code", resp.StatusCode, "error", safeErrorForLog(lastErr))
 			logFinalError()
 			return nil, lastErr

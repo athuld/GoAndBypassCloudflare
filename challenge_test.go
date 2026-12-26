@@ -54,6 +54,43 @@ func TestChallengeDocumentDetection(t *testing.T) {
 	}
 }
 
+func TestCloudflareErrorPageIsNotChallenge(t *testing.T) {
+	title := "example.com | 521: Web server is down"
+	html := `<html><head><title>example.com | 521: Web server is down</title></head><body><div id="cf-error-details"><h1>Web server is down</h1><p>Error code 521</p></div></body></html>`
+	if isChallengeDocument(title, html) {
+		t.Fatal("Cloudflare 521 origin error page must not be detected as an active challenge")
+	}
+	if isHardBlockDocument(title, html) {
+		t.Fatal("Cloudflare 521 origin error page must not be detected as a WAF block")
+	}
+	st := &challengeFakeState{title: title, html: html, status: 521, url: "https://example.com/"}
+	_, _, p := newChallengeFakePage(t, st)
+	cfg := DefaultConfig()
+	cfg.ChallengeTimeout = 5 * time.Second
+	cfg.ChallengePoll = 5 * time.Millisecond
+	start := time.Now()
+	res := solveLoadedPage(context.Background(), p, cfg, "https://example.com/", nil, nil)
+	if !res.Success || res.CFDetected || res.Status != 521 {
+		t.Fatalf("521 error page result = %+v", res)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("521 error page waited for challenge timeout: %v", elapsed)
+	}
+
+	// WAF block pages still share #cf-error-details and must keep failing fast.
+	wafTitle := "Attention Required! | Cloudflare"
+	wafHTML := `<html><head><title>Attention Required! | Cloudflare</title></head><body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1></div></body></html>`
+	if !isHardBlockDocument(wafTitle, wafHTML) {
+		t.Fatal("WAF block page with #cf-error-details must still be a hard block")
+	}
+	stWAF := &challengeFakeState{title: wafTitle, html: wafHTML, status: 403, url: "https://example.com/"}
+	_, _, pWAF := newChallengeFakePage(t, stWAF)
+	res = solveLoadedPage(context.Background(), pWAF, cfg, "https://example.com/", nil, nil)
+	if !res.Blocked || res.Success {
+		t.Fatalf("WAF block result = %+v", res)
+	}
+}
+
 // challengeFakeState is a mutable browser page state used by Solve tests.
 type challengeFakeState struct {
 	mu               sync.Mutex

@@ -28,7 +28,7 @@ var (
 	cfScriptRe             = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`)
 	cfScriptSrcRe          = regexp.MustCompile(`(?i)\bsrc\s*=\s*["'][^"']*orchestrate/chl_page[^"']*["']`)
 	cfChlOptAssignRe       = regexp.MustCompile(`(?i)(?:^|[;{}\s])(?:window\.)?_cf_chl_opt\s*=\s*\{`)
-	cfActiveIDRe           = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form|cf-error-details)["']`)
+	cfActiveIDRe           = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form)["']`)
 	cfSolvableIDRe         = regexp.MustCompile(`(?i)\bid\s*=\s*["'](?:challenge-running|cf-challenge-running|turnstile-wrapper|challenge-form)["']|cf-turnstile-response|cf-chl-widget|challenges\.cloudflare\.com/turnstile`)
 	cfAnyMarkerRe          = regexp.MustCompile(`(?i)_cf_chl_opt|orchestrate/chl_page|just a moment|please wait|checking your browser|attention required|verify you are human|(?:cf-)?challenge-running|turnstile-wrapper|challenge-form|cf-error-details|__CF\$cv\$params|/cdn-cgi/challenge-platform/`)
 	cfScriptBodyRe         = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script>`)

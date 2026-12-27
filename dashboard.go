@@ -42,16 +42,27 @@ const (
 	DashboardSeverityWarning = "warning"
 )
 
+// Dashboard cache outcomes persisted with request events.
+const (
+	DashboardCacheHit      = "hit"
+	DashboardCacheMiss     = "miss"
+	DashboardCacheDisabled = "disabled"
+)
+
 // DashboardEvent is the privacy-safe metadata persisted for a completed request.
-// Paths, queries, headers, cookies, response bodies and raw errors are never stored.
+// It stores a sanitized request URL (credentials stripped and sensitive query
+// values redacted) but never headers, cookies, request/response bodies or raw errors.
 type DashboardEvent struct {
 	TimestampUnixMS int64   `json:"timestamp"`
 	RequestID       string  `json:"requestId,omitempty"`
 	Method          string  `json:"method"`
 	Source          string  `json:"source"`
 	Command         string  `json:"command,omitempty"`
+	URL             string  `json:"url,omitempty"`
 	Domain          string  `json:"domain,omitempty"`
 	Status          int     `json:"status"`
+	CacheStatus     string  `json:"cacheStatus,omitempty"`
+	CacheSource     string  `json:"cacheSource,omitempty"`
 	DurationMS      float64 `json:"durationMs"`
 	Bytes           int     `json:"bytes"`
 	Success         bool    `json:"success"`
@@ -207,6 +218,29 @@ func addDashboardStat(group map[string]*dashboardStatAccumulator, name string, e
 	acc.add(event)
 }
 
+// dashboardTimelineWindow chooses fixed, clock-aligned timeline buckets for the
+// standard dashboard ranges. Unknown ranges fall back to 24 aligned buckets.
+func dashboardTimelineWindow(rangeMinutes int) (bucketCount int, bucketWidthMS int64) {
+	switch rangeMinutes {
+	case 15:
+		return 15, int64(time.Minute / time.Millisecond)
+	case 60:
+		return 12, int64((5 * time.Minute) / time.Millisecond)
+	case 1440:
+		return 24, int64(time.Hour / time.Millisecond)
+	case 7 * 1440:
+		return 28, int64((6 * time.Hour) / time.Millisecond)
+	case 30 * 1440:
+		return 30, int64((24 * time.Hour) / time.Millisecond)
+	default:
+		minutesPerBucket := int(math.Ceil(float64(rangeMinutes) / float64(dashboardTimelineBuckets)))
+		if minutesPerBucket < 1 {
+			minutesPerBucket = 1
+		}
+		return dashboardTimelineBuckets, int64(time.Duration(minutesPerBucket) * time.Minute / time.Millisecond)
+	}
+}
+
 // BuildDashboardSnapshot aggregates safe request events within the requested
 // window and returns deterministic grouped stats, a timeline and recent rows.
 func BuildDashboardSnapshot(events []DashboardEvent, rangeMinutes int, now time.Time) DashboardSnapshot {
@@ -216,22 +250,25 @@ func BuildDashboardSnapshot(events []DashboardEvent, rangeMinutes int, now time.
 	if now.IsZero() {
 		now = time.Now()
 	}
-	endMS := now.UnixMilli()
-	startMS := now.Add(-time.Duration(rangeMinutes) * time.Minute).UnixMilli()
+	nowMS := now.UnixMilli()
+	bucketCount, bucketWidthMS := dashboardTimelineWindow(rangeMinutes)
+	// Align bucket boundaries to fixed multiples of the bucket width so the
+	// timeline labels and bars advance one bucket at a time instead of sliding
+	// on every refresh tick.
+	endMS := (nowMS/bucketWidthMS + 1) * bucketWidthMS
+	startMS := endMS - int64(bucketCount)*bucketWidthMS
 	snapshot := DashboardSnapshot{
-		GeneratedAtUnixMS: endMS,
+		GeneratedAtUnixMS: nowMS,
 		RangeMinutes:      rangeMinutes,
 		RetainedEvents:    len(events),
-		Timeline:          make([]DashboardTimelineBucket, dashboardTimelineBuckets),
+		Timeline:          make([]DashboardTimelineBucket, bucketCount),
 	}
-	bucketWidth := float64(endMS-startMS) / float64(dashboardTimelineBuckets)
 	for i := range snapshot.Timeline {
-		bucketStart := startMS + int64(math.Round(float64(i)*bucketWidth))
-		bucketEnd := startMS + int64(math.Round(float64(i+1)*bucketWidth))
-		if i == dashboardTimelineBuckets-1 {
-			bucketEnd = endMS
+		bucketStart := startMS + int64(i)*bucketWidthMS
+		snapshot.Timeline[i] = DashboardTimelineBucket{
+			StartUnixMS: bucketStart,
+			EndUnixMS:   bucketStart + bucketWidthMS,
 		}
-		snapshot.Timeline[i] = DashboardTimelineBucket{StartUnixMS: bucketStart, EndUnixMS: bucketEnd}
 	}
 
 	sources := map[string]*dashboardStatAccumulator{}
@@ -243,7 +280,7 @@ func BuildDashboardSnapshot(events []DashboardEvent, rangeMinutes int, now time.
 	var filtered []DashboardEvent
 	var totalMS float64
 	for _, event := range events {
-		if event.TimestampUnixMS < startMS || event.TimestampUnixMS > endMS {
+		if event.TimestampUnixMS < startMS || event.TimestampUnixMS >= endMS {
 			continue
 		}
 		filtered = append(filtered, event)
@@ -279,13 +316,13 @@ func BuildDashboardSnapshot(events []DashboardEvent, rangeMinutes int, now time.
 		if event.Domain != "" {
 			addDashboardStat(domains, event.Domain, event)
 		}
-		if bucketWidth > 0 {
-			index := int(float64(event.TimestampUnixMS-startMS) / bucketWidth)
+		if bucketWidthMS > 0 {
+			index := int((event.TimestampUnixMS - startMS) / bucketWidthMS)
 			if index < 0 {
 				index = 0
 			}
-			if index >= dashboardTimelineBuckets {
-				index = dashboardTimelineBuckets - 1
+			if index >= bucketCount {
+				index = bucketCount - 1
 			}
 			bucket := &snapshot.Timeline[index]
 			bucket.Requests++

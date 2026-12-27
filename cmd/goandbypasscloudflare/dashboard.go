@@ -131,12 +131,16 @@ type dashboardRuntime struct {
 	Loaded             bool
 	Online             bool
 	Error              string
+	StartedAtUnixMS    int64
+	UptimeSeconds      int64
 	BrowsersTotal      int
 	BrowsersAvailable  int
 	BrowsersBusy       int
 	BrowsersRestarting int
+	Browsers           []cf.BrowserStats
 	CacheEntries       int
 	CacheHostnames     int
+	CacheDomains       []string
 }
 
 type dashboardRuntimeMsg struct {
@@ -153,15 +157,19 @@ func fetchDashboardRuntime(ctx context.Context, client *cf.Client, serverURL str
 		return state
 	}
 	state.Online = true
+	state.StartedAtUnixMS = health.StartedAtUnixMS
+	state.UptimeSeconds = health.UptimeSeconds
 	if pool, err := client.Browsers(ctx); err == nil && pool != nil {
 		state.BrowsersTotal = pool.Total
 		state.BrowsersAvailable = pool.Available
 		state.BrowsersBusy = pool.Busy
 		state.BrowsersRestarting = pool.Restarting
+		state.Browsers = append([]cf.BrowserStats(nil), pool.Browsers...)
 	}
 	if cache, err := client.CacheStats(ctx); err == nil && cache != nil {
 		state.CacheEntries = cache.CachedEntries
 		state.CacheHostnames = cache.TotalHostnames
+		state.CacheDomains = append([]string(nil), cache.Hostnames...)
 	}
 	return state
 }
@@ -271,27 +279,30 @@ type dashboardContentLine struct {
 }
 
 type dashboardModel struct {
-	opts            dashboardCLIConfig
-	tailer          *cf.DashboardTailer
-	events          []cf.DashboardEvent
-	snapshot        cf.DashboardSnapshot
-	rangeIndex      int
-	paused          bool
-	focus           int
-	rowMode         bool
-	detailOpen      bool
-	selections      [sectionCount]int
-	width           int
-	height          int
-	color           bool
-	updatedAt       time.Time
-	historyErr      string
-	nowFn           func() time.Time
-	runtimeFn       func(context.Context) dashboardRuntime
-	runtime         dashboardRuntime
-	runtimeLoaded   bool
-	tickCount       int
-	refreshInterval time.Duration
+	opts             dashboardCLIConfig
+	tailer           *cf.DashboardTailer
+	events           []cf.DashboardEvent
+	snapshot         cf.DashboardSnapshot
+	rangeIndex       int
+	paused           bool
+	focus            int
+	rowMode          bool
+	detailOpen       bool
+	runtimeOpen      bool
+	runtimeScroll    int
+	selections       [sectionCount]int
+	width            int
+	height           int
+	color            bool
+	updatedAt        time.Time
+	historyErr       string
+	nowFn            func() time.Time
+	runtimeFn        func(context.Context) dashboardRuntime
+	runtime          dashboardRuntime
+	runtimeLoaded    bool
+	runtimeFetchedAt time.Time
+	tickCount        int
+	refreshInterval  time.Duration
 }
 
 func newDashboardModel(opts dashboardCLIConfig) *dashboardModel {
@@ -339,13 +350,23 @@ func (m *dashboardModel) pollAndRefresh() {
 	m.refreshSnapshot()
 }
 
-func (m *dashboardModel) refreshSnapshot() {
+func (m *dashboardModel) nowTime() time.Time {
 	now := time.Now()
 	if m.nowFn != nil {
 		now = m.nowFn()
 	}
+	return now
+}
+
+func (m *dashboardModel) refreshSnapshot() {
+	now := m.nowTime()
 	m.snapshot = cf.BuildDashboardSnapshot(m.events, m.currentRange().Minutes, now)
 	m.updatedAt = now
+	// In section mode the timeline tracks the newest bucket so it runs live;
+	// only preserve a manual bucket selection while browsing timeline rows.
+	if !(m.rowMode && m.focus == sectionTimeline) && len(m.snapshot.Timeline) > 0 {
+		m.selections[sectionTimeline] = len(m.snapshot.Timeline) - 1
+	}
 	for section := 0; section < sectionCount; section++ {
 		m.clampSelection(section)
 	}
@@ -356,6 +377,9 @@ func (m *dashboardModel) refreshSnapshot() {
 		if _, ok := m.selectedRequestEvent(); !ok {
 			m.detailOpen = false
 		}
+	}
+	if m.runtimeOpen && m.focus != sectionRuntime {
+		m.runtimeOpen = false
 	}
 }
 
@@ -527,11 +551,32 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.paused {
 			m.runtime = msg.state
 			m.runtimeLoaded = true
+			m.runtimeFetchedAt = m.nowTime()
 		}
 	case tea.MouseMsg:
 		m.handleMouseClick(msg)
 	case tea.KeyMsg:
 		key := msg.String()
+		if m.runtimeOpen {
+			switch key {
+			case "ctrl+c", "q":
+				return m, tea.Quit
+			case "enter", "esc":
+				m.runtimeOpen = false
+				m.runtimeScroll = 0
+			case "j", "down":
+				m.runtimeScroll++
+				m.clampRuntimeScroll()
+			case "k", "up":
+				m.runtimeScroll--
+				m.clampRuntimeScroll()
+			case "g":
+				m.runtimeScroll = 0
+			case "G":
+				m.runtimeScroll = m.maxRuntimeScroll()
+			}
+			return m, nil
+		}
 		if m.detailOpen {
 			switch key {
 			case "ctrl+c", "q":
@@ -562,6 +607,11 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "enter":
 			if !m.rowMode {
+				if m.focus == sectionRuntime {
+					m.runtimeOpen = true
+					m.runtimeScroll = 0
+					return m, nil
+				}
 				if !dashboardSectionInteractive(m.focus) || m.sectionRowCount(m.focus) <= 0 {
 					return m, nil
 				}
@@ -636,6 +686,11 @@ func (m *dashboardModel) handleMouseClick(msg tea.MouseMsg) {
 	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
 		return
 	}
+	if m.runtimeOpen {
+		m.runtimeOpen = false
+		m.runtimeScroll = 0
+		return
+	}
 	if m.detailOpen {
 		m.detailOpen = false
 		return
@@ -676,6 +731,11 @@ func (m *dashboardModel) handleMouseClick(msg tea.MouseMsg) {
 		return
 	}
 	contentLine := lineInPanel - 1
+	if section == sectionRuntime {
+		m.runtimeOpen = true
+		m.runtimeScroll = 0
+		return
+	}
 	if section != sectionRecentFailures && section != sectionRecentRequests {
 		return
 	}
@@ -920,44 +980,79 @@ func dashboardBarSegments(text string, valueStart int, filledStyle, emptyStyle s
 	return segments
 }
 
-func dashboardFitWidths(headers []string, rows [][]string, total int) []int {
-	if total < len(headers) {
-		total = len(headers)
+func dashboardTableWidths(headers []string, weights []int, total int) []int {
+	n := len(headers)
+	if n == 0 {
+		return nil
 	}
-	widths := make([]int, len(headers))
+	if total < 2*n-1 {
+		total = 2*n - 1
+	}
+	available := total - (n - 1)
+	widths := make([]int, n)
+	sum := 0
 	for i, header := range headers {
-		widths[i] = dashboardDisplayWidth(header)
+		width := dashboardDisplayWidth(header)
+		if width < 1 {
+			width = 1
+		}
+		widths[i] = width
+		sum += width
 	}
-	for _, row := range rows {
-		for i, cell := range row {
-			if i < len(widths) {
-				if w := dashboardDisplayWidth(cell); w > widths[i] {
-					widths[i] = w
-				}
+	// Shrink only when the headers themselves do not fit; this depends only on
+	// headers and terminal width, never on live row contents, so columns stay put.
+	for sum > available {
+		widest := -1
+		for i, width := range widths {
+			if width <= 1 {
+				continue
 			}
-		}
-	}
-	available := total - (len(headers) - 1)
-	for {
-		sum := 0
-		for _, w := range widths {
-			sum += w
-		}
-		if sum <= available {
-			break
-		}
-		widest := 0
-		for i, w := range widths {
-			if widths[widest] < w {
+			weight := 1
+			if i < len(weights) && weights[i] > 0 {
+				weight = weights[i]
+			}
+			if widest < 0 || width > widths[widest] ||
+				(width == widths[widest] && weight <= dashboardColumnWeight(weights, widest)) {
 				widest = i
 			}
 		}
-		if widths[widest] <= 3 {
+		if widest < 0 {
 			break
 		}
 		widths[widest]--
+		sum--
+	}
+	// Distribute spare space with fixed per-column weights.
+	if extra := available - sum; extra > 0 {
+		totalWeight := 0
+		for i := range headers {
+			totalWeight += dashboardColumnWeight(weights, i)
+		}
+		used := 0
+		for i := range widths {
+			add := extra * dashboardColumnWeight(weights, i) / totalWeight
+			widths[i] += add
+			used += add
+		}
+		for remaining := extra - used; remaining > 0; remaining-- {
+			best := 0
+			for i := 1; i < len(widths); i++ {
+				wi, wb := dashboardColumnWeight(weights, i), dashboardColumnWeight(weights, best)
+				if wi > wb || (wi == wb && widths[i] < widths[best]) {
+					best = i
+				}
+			}
+			widths[best]++
+		}
 	}
 	return widths
+}
+
+func dashboardColumnWeight(weights []int, index int) int {
+	if index >= 0 && index < len(weights) && weights[index] > 0 {
+		return weights[index]
+	}
+	return 1
 }
 
 func dashboardFormatCell(text string, width int) string {
@@ -1012,8 +1107,29 @@ func dashboardMaxRequests(stats []cf.DashboardStat) int {
 	return maxRequests
 }
 
+// dashboardNiceAxisMax rounds a maximum up to a stable 1/2/5 x 10^n axis so
+// bar and timeline heights do not jump for every small traffic change.
+func dashboardNiceAxisMax(max int) int {
+	if max <= 1 {
+		if max < 0 {
+			return 0
+		}
+		return max
+	}
+	pow := 1
+	for pow*10 <= max {
+		pow *= 10
+	}
+	for _, mult := range []int{1, 2, 5, 10} {
+		if max <= mult*pow {
+			return mult * pow
+		}
+	}
+	return 10 * pow
+}
+
 func dashboardStatRows(stats []cf.DashboardStat, barWidth int) [][]string {
-	maxRequests := dashboardMaxRequests(stats)
+	maxRequests := dashboardNiceAxisMax(dashboardMaxRequests(stats))
 	rows := make([][]string, 0, len(stats))
 	for _, stat := range stats {
 		rows = append(rows, []string{
@@ -1027,6 +1143,53 @@ func dashboardStatRows(stats []cf.DashboardStat, barWidth int) [][]string {
 	return rows
 }
 
+func normalizeDashboardCacheStatus(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case cf.DashboardCacheHit:
+		return cf.DashboardCacheHit
+	case cf.DashboardCacheMiss:
+		return cf.DashboardCacheMiss
+	case cf.DashboardCacheDisabled:
+		return cf.DashboardCacheDisabled
+	default:
+		return ""
+	}
+}
+
+func dashboardCacheText(event cf.DashboardEvent) string {
+	switch normalizeDashboardCacheStatus(event.CacheStatus) {
+	case cf.DashboardCacheHit:
+		return "HIT"
+	case cf.DashboardCacheMiss:
+		return "MISS"
+	case cf.DashboardCacheDisabled:
+		return "OFF"
+	default:
+		return "—"
+	}
+}
+
+func dashboardCacheDetail(event cf.DashboardEvent) string {
+	label := dashboardCacheText(event)
+	if source := strings.TrimSpace(event.CacheSource); source != "" && label != "—" {
+		return label + " · " + source
+	}
+	return label
+}
+
+func dashboardCacheStyle(event cf.DashboardEvent) string {
+	switch normalizeDashboardCacheStatus(event.CacheStatus) {
+	case cf.DashboardCacheHit:
+		return ansiGreen + ansiBold
+	case cf.DashboardCacheMiss:
+		return ansiYellow
+	case cf.DashboardCacheDisabled:
+		return ansiGray
+	default:
+		return ansiGray
+	}
+}
+
 func dashboardFormatTime(ms int64, fullDate bool) string {
 	t := time.UnixMilli(ms).UTC()
 	if fullDate {
@@ -1037,14 +1200,14 @@ func dashboardFormatTime(ms int64, fullDate bool) string {
 
 type dashboardCellStyleFunc func(row, col int, value string) string
 
-func dashboardTableLines(headers []string, rows [][]string, selected int, active bool, innerWidth, innerHeight int, headerStyle string, cellStyle dashboardCellStyleFunc) []dashboardContentLine {
+func dashboardTableLines(headers []string, weights []int, rows [][]string, selected int, active bool, innerWidth, innerHeight int, headerStyle string, cellStyle dashboardCellStyleFunc) []dashboardContentLine {
 	lines := make([]dashboardContentLine, innerHeight)
 	markerWidth := 2
 	contentWidth := innerWidth - markerWidth
 	if contentWidth < 4 {
 		contentWidth = 4
 	}
-	widths := dashboardFitWidths(headers, rows, contentWidth)
+	widths := dashboardTableWidths(headers, weights, contentWidth)
 	formatRow := func(cells []string, marker string, rowIndex int) (string, []dashboardTextSegment) {
 		var b strings.Builder
 		var segments []dashboardTextSegment
@@ -1118,15 +1281,19 @@ func (m *dashboardModel) timelinePanelLines(selected int, active bool, innerWidt
 			maxRequests = bucket.Requests
 		}
 	}
-	cellWidth := 2
-	if innerWidth < len(buckets)*cellWidth {
+	scaleMax := dashboardNiceAxisMax(maxRequests)
+	cellWidth := innerWidth / len(buckets)
+	if cellWidth < 1 {
 		cellWidth = 1
+	}
+	if cellWidth > 4 {
+		cellWidth = 4
 	}
 	chartHeight := innerHeight - 2
 	if chartHeight < 1 {
 		chartHeight = 1
 	}
-	scale := fmt.Sprintf("max %d req · █ success ▓ failure", maxRequests)
+	scale := fmt.Sprintf("max %d req · axis %d · █ success ▓ failure", maxRequests, scaleMax)
 	var scaleSegments []dashboardTextSegment
 	if seg := dashboardSegment(scale, 0, "█ success", ansiGreen+ansiBold, 0); len(seg) > 0 {
 		scaleSegments = append(scaleSegments, seg...)
@@ -1144,8 +1311,8 @@ func (m *dashboardModel) timelinePanelLines(selected int, active bool, innerWidt
 		col := 0
 		for _, bucket := range buckets {
 			height := 0
-			if bucket.Requests > 0 && maxRequests > 0 {
-				height = (bucket.Requests*chartHeight + maxRequests - 1) / maxRequests
+			if bucket.Requests > 0 && scaleMax > 0 {
+				height = (bucket.Requests*chartHeight + scaleMax - 1) / scaleMax
 				if height < 1 {
 					height = 1
 				}
@@ -1154,8 +1321,8 @@ func (m *dashboardModel) timelinePanelLines(selected int, active bool, innerWidt
 				}
 			}
 			failureHeight := 0
-			if bucket.Failures > 0 && maxRequests > 0 {
-				failureHeight = (bucket.Failures*chartHeight + maxRequests - 1) / maxRequests
+			if bucket.Failures > 0 && scaleMax > 0 {
+				failureHeight = (bucket.Failures*chartHeight + scaleMax - 1) / scaleMax
 				if failureHeight < 1 {
 					failureHeight = 1
 				}
@@ -1292,7 +1459,7 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 				return ""
 			}
 		}
-		return dashboardTableLines(headers, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
+		return dashboardTableLines(headers, []int{4, 1, 1, 2, 3}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
 	}
 	switch section {
 	case sectionOverview:
@@ -1385,7 +1552,7 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 		barWidth := dashboardBarWidth(innerWidth)
 		stats := m.snapshot.Categories
 		rows := make([][]string, 0, len(stats))
-		maxCount := dashboardMaxRequests(stats)
+		maxCount := dashboardNiceAxisMax(dashboardMaxRequests(stats))
 		for _, stat := range stats {
 			rows = append(rows, []string{
 				stat.Name,
@@ -1414,7 +1581,7 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 			}
 			return ""
 		}
-		return dashboardTableLines([]string{"Cause", "Count", "Avg", "Max", "Graph"}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
+		return dashboardTableLines([]string{"Cause", "Count", "Avg", "Max", "Graph"}, []int{3, 1, 1, 1, 3}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
 	case sectionStatuses:
 		return statTable(m.snapshot.Statuses, []string{"Status", "Req", "Fail", "Avg", "Graph"}, func(stat cf.DashboardStat) string {
 			code := 0
@@ -1433,7 +1600,7 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 		for _, event := range events {
 			rows = append(rows, []string{
 				dashboardFormatTime(event.TimestampUnixMS, false),
-				event.Source, fmt.Sprintf("%d", event.Status), event.Domain, dashboardFormatMS(event.DurationMS),
+				event.Source, fmt.Sprintf("%d", event.Status), dashboardCacheText(event), event.Domain, dashboardFormatMS(event.DurationMS),
 			})
 		}
 		cellStyle := func(row, col int, value string) string {
@@ -1449,13 +1616,15 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 			case 2:
 				return dashboardStatusStyle(event.Status)
 			case 3:
-				return ansiBrightRed + ansiBold
+				return dashboardCacheStyle(event)
 			case 4:
+				return ansiBrightRed + ansiBold
+			case 5:
 				return dashboardDurationStyle(event.DurationMS)
 			}
 			return ""
 		}
-		return dashboardTableLines([]string{"Time", "Source", "Status", "Domain", "Dur"}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
+		return dashboardTableLines([]string{"Time", "Source", "Status", "Cache", "Domain", "Dur"}, []int{1, 1, 1, 1, 2, 1}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
 	case sectionRecentRequests:
 		events := m.snapshot.Recent
 		rows := make([][]string, 0, len(events))
@@ -1466,7 +1635,7 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 			}
 			rows = append(rows, []string{
 				dashboardFormatTime(event.TimestampUnixMS, false),
-				event.Method, source, fmt.Sprintf("%d", event.Status), event.Domain, dashboardFormatMS(event.DurationMS),
+				event.Method, source, fmt.Sprintf("%d", event.Status), dashboardCacheText(event), event.Domain, dashboardFormatMS(event.DurationMS),
 			})
 		}
 		cellStyle := func(row, col int, value string) string {
@@ -1487,13 +1656,15 @@ func (m *dashboardModel) panelContent(section, innerWidth, innerHeight int) []da
 				}
 				return dashboardStatusStyle(event.Status)
 			case 4:
-				return ansiBrightCyan
+				return dashboardCacheStyle(event)
 			case 5:
+				return ansiBrightCyan
+			case 6:
 				return dashboardDurationStyle(event.DurationMS)
 			}
 			return ""
 		}
-		return dashboardTableLines([]string{"Time", "Method", "Source/Command", "Status", "Domain", "Dur"}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
+		return dashboardTableLines([]string{"Time", "Method", "Source/Command", "Status", "Cache", "Domain", "Dur"}, []int{1, 1, 3, 1, 1, 2, 1}, rows, selected, active, innerWidth, innerHeight, accent+ansiBold, cellStyle)
 	}
 	return lines
 }
@@ -1627,8 +1798,10 @@ func (m *dashboardModel) requestDetailFields(event cf.DashboardEvent) []dashboar
 		{label: "Method", value: orDash(event.Method), style: ansiBrightBlue + ansiBold},
 		{label: "Source", value: orDash(event.Source), style: accent},
 		{label: "Command", value: orDash(event.Command), style: accent},
+		{label: "URL", value: orDash(event.URL), style: ansiBrightCyan},
 		{label: "Domain", value: orDash(event.Domain), style: ansiBrightCyan},
 		{label: "Status", value: fmt.Sprintf("%d · %s", event.Status, result), style: statusStyle},
+		{label: "Cache", value: dashboardCacheDetail(event), style: dashboardCacheStyle(event)},
 		{label: "Duration", value: dashboardFormatMS(event.DurationMS), style: dashboardDurationStyle(event.DurationMS)},
 		{label: "Bytes", value: dashboardFormatBytes(event.Bytes), style: ansiCyan},
 		{label: "Outcome", value: orDash(event.Category), style: dashboardCategoryStyle(event.Category)},
@@ -1636,24 +1809,149 @@ func (m *dashboardModel) requestDetailFields(event cf.DashboardEvent) []dashboar
 	}
 }
 
-func (m *dashboardModel) renderDetailPopup(width, maxHeight int) []string {
-	event, ok := m.selectedRequestEvent()
-	if !ok || width < 4 || maxHeight < 1 {
+func dashboardSplitWord(word string, width int) []string {
+	if width <= 0 {
+		return []string{word}
+	}
+	var parts []string
+	var b strings.Builder
+	used := 0
+	for _, r := range word {
+		w := runewidth.RuneWidth(r)
+		if used > 0 && used+w > width {
+			parts = append(parts, b.String())
+			b.Reset()
+			used = 0
+		}
+		b.WriteRune(r)
+		used += w
+	}
+	if b.Len() > 0 {
+		parts = append(parts, b.String())
+	}
+	if len(parts) == 0 {
+		return []string{""}
+	}
+	return parts
+}
+
+func dashboardWrapText(text string, width int) []string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return []string{"—"}
+	}
+	if width <= 0 {
+		return []string{text}
+	}
+	var lines []string
+	for _, paragraph := range strings.Split(text, "\n") {
+		words := strings.Fields(paragraph)
+		if len(words) == 0 {
+			lines = append(lines, "")
+			continue
+		}
+		current := ""
+		for _, word := range words {
+			for _, piece := range dashboardSplitWord(word, width) {
+				switch {
+				case current == "":
+					current = piece
+				case dashboardDisplayWidth(current)+1+dashboardDisplayWidth(piece) <= width:
+					current += " " + piece
+				default:
+					lines = append(lines, current)
+					current = piece
+				}
+			}
+		}
+		if current != "" {
+			lines = append(lines, current)
+		}
+	}
+	if len(lines) == 0 {
+		return []string{"—"}
+	}
+	return lines
+}
+
+func dashboardDetailContentLines(fields []dashboardDetailField, labelWidth, valueWidth int, accent string) []dashboardContentLine {
+	if labelWidth < 1 {
+		labelWidth = 1
+	}
+	if valueWidth < 1 {
+		valueWidth = 1
+	}
+	prefixWidth := 2 + labelWidth + 2
+	lineWidth := prefixWidth + valueWidth
+	lines := make([]dashboardContentLine, 0, len(fields))
+	for _, field := range fields {
+		values := dashboardWrapText(field.value, valueWidth)
+		for i, value := range values {
+			label := ""
+			if i == 0 {
+				label = field.label
+			}
+			text := "  " + dashboardPad(label, labelWidth) + "  " + value
+			segments := make([]dashboardTextSegment, 0, 2)
+			if accent != "" && label != "" {
+				segments = append(segments, dashboardTextSegment{start: 2, width: labelWidth, style: accent})
+			}
+			if field.style != "" && value != "" {
+				segments = append(segments, dashboardTextSegment{
+					start: prefixWidth, width: dashboardDisplayWidth(value), style: field.style,
+				})
+			}
+			lines = append(lines, dashboardContentLine{
+				text:     dashboardPad(text, lineWidth),
+				segments: segments,
+			})
+		}
+	}
+	return lines
+}
+
+func dashboardPopupWidth(width, preferred int) int {
+	popupWidth := preferred
+	if width-4 < popupWidth {
+		popupWidth = width - 4
+	}
+	if popupWidth < 4 {
+		popupWidth = width
+	}
+	if popupWidth > width {
+		popupWidth = width
+	}
+	return popupWidth
+}
+
+func (m *dashboardModel) renderDetailPopupBox(title, accent string, content []dashboardContentLine, width, maxHeight, scroll int) []string {
+	if width < 4 || maxHeight < 1 {
 		return nil
 	}
-	borderColor := dashboardSectionColor(m.focus) + ansiBold
+	borderColor := accent + ansiBold
 	if maxHeight < 3 {
-		return []string{dashboardStyle(dashboardPad(" Request details", width), borderColor, m.color)}
+		return []string{dashboardStyle(dashboardPad(" "+title, width), borderColor, m.color)}
 	}
-	const title = "Request details"
-	const labelWidth = 10
-	fields := m.requestDetailFields(event)
 	maxContent := maxHeight - 2
-	if maxContent > len(fields) {
-		maxContent = len(fields)
-	}
 	if maxContent < 0 {
 		maxContent = 0
+	}
+	if maxContent > len(content) {
+		maxContent = len(content)
+	}
+	maxScroll := len(content) - maxContent
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	end := scroll + maxContent
+	if end > len(content) {
+		end = len(content)
 	}
 	maxTitle := width - 5
 	if maxTitle < 1 {
@@ -1666,32 +1964,231 @@ func (m *dashboardModel) renderDetailPopup(width, maxHeight int) []string {
 	}
 	innerWidth := width - 2
 	topPlain := dashboardPad("╭─ "+shownTitle+" "+strings.Repeat("─", fill)+"╮", width)
-	lines := make([]string, 0, maxContent+2)
+	lines := make([]string, 0, end-scroll+2)
 	lines = append(lines, dashboardStyle(topPlain, borderColor, m.color))
 	side := dashboardStyle("│", borderColor, m.color)
-	accent := dashboardSectionColor(m.focus)
-	for _, field := range fields[:maxContent] {
-		text := fmt.Sprintf("  %-*s  %s", labelWidth, field.label, field.value)
-		segments := []dashboardTextSegment{
-			{dashboardDisplayWidth("  "), labelWidth, accent},
-		}
-		valueStart := dashboardDisplayWidth(fmt.Sprintf("  %-*s  ", labelWidth, field.label))
-		if field.style != "" && field.value != "" {
-			segments = append(segments, dashboardTextSegment{
-				start: valueStart,
-				width: dashboardDisplayWidth(field.value),
-				style: field.style,
-			})
-		}
-		line := dashboardContentLine{
-			text:     dashboardPad(text, innerWidth),
-			segments: segments,
-		}
-		lines = append(lines, side+dashboardRenderContentLine(line, innerWidth, m.color)+side)
+	for _, contentLine := range content[scroll:end] {
+		lines = append(lines, side+dashboardRenderContentLine(contentLine, innerWidth, m.color)+side)
 	}
 	bottomPlain := dashboardPad("╰"+strings.Repeat("─", width-2)+"╯", width)
 	lines = append(lines, dashboardStyle(bottomPlain, borderColor, m.color))
 	return lines
+}
+
+func (m *dashboardModel) detailContent(width int) []dashboardContentLine {
+	event, ok := m.selectedRequestEvent()
+	if !ok {
+		return nil
+	}
+	innerWidth := width - 2
+	labelWidth := 10
+	valueWidth := innerWidth - (2 + labelWidth + 2)
+	if valueWidth < 1 {
+		valueWidth = 1
+	}
+	return dashboardDetailContentLines(m.requestDetailFields(event), labelWidth, valueWidth, dashboardSectionColor(m.focus))
+}
+
+func (m *dashboardModel) renderDetailPopup(width, maxHeight int) []string {
+	event, ok := m.selectedRequestEvent()
+	if !ok || width < 4 || maxHeight < 1 {
+		return nil
+	}
+	_ = event
+	content := m.detailContent(width)
+	return m.renderDetailPopupBox("Request details", dashboardSectionColor(m.focus), content, width, maxHeight, 0)
+}
+
+func dashboardFormatUptime(duration time.Duration) string {
+	if duration < 0 {
+		duration = 0
+	}
+	totalSeconds := int64(duration / time.Second)
+	days := totalSeconds / 86400
+	hours := (totalSeconds % 86400) / 3600
+	minutes := (totalSeconds % 3600) / 60
+	seconds := totalSeconds % 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd %dh %dm", days, hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	case minutes > 0:
+		return fmt.Sprintf("%dm %ds", minutes, seconds)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
+}
+
+func (m *dashboardModel) runtimeUptime() (time.Duration, bool) {
+	if !m.runtimeLoaded || !m.runtime.Online {
+		return 0, false
+	}
+	if m.runtime.StartedAtUnixMS > 0 {
+		elapsed := m.updatedAt.Sub(time.UnixMilli(m.runtime.StartedAtUnixMS))
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		return elapsed, true
+	}
+	if m.runtime.UptimeSeconds > 0 {
+		elapsed := time.Duration(m.runtime.UptimeSeconds) * time.Second
+		if !m.runtimeFetchedAt.IsZero() && m.updatedAt.After(m.runtimeFetchedAt) {
+			elapsed += m.updatedAt.Sub(m.runtimeFetchedAt)
+		}
+		return elapsed, true
+	}
+	return 0, false
+}
+
+func (m *dashboardModel) runtimeDetailFields() []dashboardDetailField {
+	status := "disabled"
+	statusStyle := ansiGray
+	switch {
+	case m.runtimeLoaded && m.runtime.Online:
+		status = "online"
+		statusStyle = ansiGreen + ansiBold
+	case m.runtimeLoaded:
+		status = "offline"
+		statusStyle = ansiBrightRed + ansiBold
+	case m.runtimeFn != nil:
+		status = "connecting…"
+		statusStyle = ansiYellow
+	}
+	if m.runtime.Error != "" && m.runtimeLoaded && !m.runtime.Online {
+		status += " · " + m.runtime.Error
+	}
+	serverURL := strings.TrimSpace(m.runtime.URL)
+	if serverURL == "" {
+		serverURL = strings.TrimSpace(m.opts.ServerURL)
+	}
+	if serverURL == "" {
+		serverURL = "—"
+	}
+	uptime := "—"
+	if duration, ok := m.runtimeUptime(); ok {
+		uptime = dashboardFormatUptime(duration)
+	}
+	started := "—"
+	if m.runtime.StartedAtUnixMS > 0 {
+		started = dashboardFormatFullTime(m.runtime.StartedAtUnixMS)
+	}
+	fields := []dashboardDetailField{
+		{label: "Server", value: serverURL, style: ansiBrightBlue},
+		{label: "Status", value: status, style: statusStyle},
+		{label: "Uptime", value: uptime, style: ansiGreen},
+		{label: "Started", value: started, style: ansiGray},
+	}
+	online := m.runtimeLoaded && m.runtime.Online
+	if online {
+		poolStyle := ansiGreen
+		if m.runtime.BrowsersAvailable <= 0 {
+			poolStyle = ansiYellow
+		}
+		fields = append(fields,
+			dashboardDetailField{label: "Browser pool", value: fmt.Sprintf("%d available / %d total · busy %d · restarting %d",
+				m.runtime.BrowsersAvailable, m.runtime.BrowsersTotal, m.runtime.BrowsersBusy, m.runtime.BrowsersRestarting), style: poolStyle},
+		)
+		for _, browser := range m.runtime.Browsers {
+			pid := "—"
+			if browser.PID != nil {
+				pid = fmt.Sprintf("%d", *browser.PID)
+			}
+			browserStyle := ansiGray
+			switch strings.ToLower(strings.TrimSpace(browser.State)) {
+			case "available", "idle", "ready":
+				browserStyle = ansiGreen
+			case "busy":
+				browserStyle = ansiYellow
+			case "restarting", "dead", "stopped", "failed":
+				browserStyle = ansiBrightRed
+			}
+			fields = append(fields, dashboardDetailField{
+				label: fmt.Sprintf("Browser %d", browser.Index),
+				value: fmt.Sprintf("%s · jobs %d · pid %s", browser.State, browser.Jobs, pid),
+				style: browserStyle,
+			})
+		}
+		domains := "—"
+		if len(m.runtime.CacheDomains) > 0 {
+			domains = strings.Join(m.runtime.CacheDomains, ", ")
+		}
+		fields = append(fields,
+			dashboardDetailField{label: "Cache", value: fmt.Sprintf("%d entries", m.runtime.CacheEntries), style: ansiCyan},
+			dashboardDetailField{label: "Hostnames", value: fmt.Sprintf("%d", m.runtime.CacheHostnames), style: ansiCyan},
+			dashboardDetailField{label: "Domains", value: domains, style: ansiBrightGreen},
+		)
+	} else {
+		fields = append(fields,
+			dashboardDetailField{label: "Browser pool", value: "—", style: ansiGray},
+			dashboardDetailField{label: "Cache", value: "—", style: ansiGray},
+			dashboardDetailField{label: "Domains", value: "—", style: ansiGray},
+		)
+	}
+	history := strings.TrimSpace(m.opts.HistoryFile)
+	if history == "" {
+		history = "—"
+	}
+	historyError := m.historyErr
+	historyErrorStyle := ansiGray
+	if historyError == "" {
+		historyError = "—"
+	} else {
+		historyErrorStyle = ansiBrightRed + ansiBold
+	}
+	mode := "LIVE"
+	modeStyle := ansiGreen + ansiBold
+	if m.paused {
+		mode = "PAUSED"
+		modeStyle = ansiYellow + ansiBold
+	}
+	fields = append(fields,
+		dashboardDetailField{label: "History", value: history, style: ansiBrightBlue},
+		dashboardDetailField{label: "Events", value: fmt.Sprintf("%d retained", m.snapshot.RetainedEvents), style: ansiCyan},
+		dashboardDetailField{label: "History err", value: historyError, style: historyErrorStyle},
+		dashboardDetailField{label: "Playback", value: fmt.Sprintf("%s · range %s · refresh %s", mode, m.currentRange().Label, m.refreshInterval.String()), style: modeStyle},
+	)
+	return fields
+}
+
+func (m *dashboardModel) runtimeDetailContent(width int) []dashboardContentLine {
+	innerWidth := width - 2
+	labelWidth := 12
+	valueWidth := innerWidth - (2 + labelWidth + 2)
+	if valueWidth < 1 {
+		valueWidth = 1
+	}
+	return dashboardDetailContentLines(m.runtimeDetailFields(), labelWidth, valueWidth, dashboardSectionColor(sectionRuntime))
+}
+
+func (m *dashboardModel) runtimePopupWidth() int {
+	width, _ := m.normalizedViewSize()
+	return dashboardPopupWidth(width, 72)
+}
+
+func (m *dashboardModel) maxRuntimeScroll() int {
+	width, height := m.normalizedViewSize()
+	bodyAvailable := m.bodyAvailable(height)
+	maxContent := bodyAvailable - 2
+	if maxContent < 0 {
+		maxContent = 0
+	}
+	content := m.runtimeDetailContent(dashboardPopupWidth(width, 72))
+	remaining := len(content) - maxContent
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+func (m *dashboardModel) clampRuntimeScroll() {
+	maxScroll := m.maxRuntimeScroll()
+	if m.runtimeScroll < 0 {
+		m.runtimeScroll = 0
+	}
+	if m.runtimeScroll > maxScroll {
+		m.runtimeScroll = maxScroll
+	}
 }
 
 func (m *dashboardModel) renderPanel(section, width, height int) []string {
@@ -1738,6 +2235,33 @@ func (m *dashboardModel) renderPanel(section, width, height int) []string {
 	return lines
 }
 
+func dashboardOverlayPopup(body, popup []string, width, bodyAvailable, popupWidth int) []string {
+	if len(popup) > bodyAvailable {
+		popup = popup[:bodyAvailable]
+	}
+	if len(popup) == 0 {
+		return body
+	}
+	centered := make([]string, bodyAvailable)
+	for i := range centered {
+		centered[i] = strings.Repeat(" ", width)
+	}
+	top := (bodyAvailable - len(popup)) / 2
+	left := (width - popupWidth) / 2
+	right := width - popupWidth - left
+	if right < 0 {
+		right = 0
+	}
+	for i, line := range popup {
+		row := top + i
+		if row < 0 || row >= len(centered) {
+			continue
+		}
+		centered[row] = strings.Repeat(" ", left) + line + strings.Repeat(" ", right)
+	}
+	return centered
+}
+
 func (m *dashboardModel) View() string {
 	width, height := m.normalizedViewSize()
 	rangeLabel := m.currentRange().Label
@@ -1745,12 +2269,16 @@ func (m *dashboardModel) View() string {
 	if m.paused {
 		stateLabel = "PAUSED"
 	}
+	uptimeLabel := "—"
+	if duration, ok := m.runtimeUptime(); ok {
+		uptimeLabel = dashboardFormatUptime(duration)
+	}
 	updated := ""
 	if !m.updatedAt.IsZero() {
 		updated = " · updated " + m.updatedAt.UTC().Format("15:04:05") + " UTC"
 	}
-	headerPlain := fmt.Sprintf("GoAndBypassCloudflare request dashboard · range %s · %s%s · focus %s",
-		rangeLabel, stateLabel, updated, dashboardSectionTitles[m.focus])
+	headerPlain := fmt.Sprintf("GoAndBypassCloudflare request dashboard · range %s · uptime %s · %s%s · focus %s",
+		rangeLabel, uptimeLabel, stateLabel, updated, dashboardSectionTitles[m.focus])
 	header := dashboardStyle(dashboardPad(headerPlain, width), ansiBold, m.color)
 	separator := dashboardStyle(strings.Repeat("─", width), ansiGray, m.color)
 
@@ -1779,51 +2307,32 @@ func (m *dashboardModel) View() string {
 			body = append(body, "")
 		}
 	}
-	if m.detailOpen {
+	popupWidth := dashboardPopupWidth(width, 72)
+	if m.runtimeOpen {
+		content := m.runtimeDetailContent(popupWidth)
+		popup := m.renderDetailPopupBox("Runtime details", dashboardSectionColor(sectionRuntime), content, popupWidth, bodyAvailable, m.runtimeScroll)
+		body = dashboardOverlayPopup(body, popup, width, bodyAvailable, popupWidth)
+	} else if m.detailOpen {
 		if _, ok := m.selectedRequestEvent(); ok {
-			popupWidth := 72
-			if width-4 < popupWidth {
-				popupWidth = width - 4
-			}
-			if popupWidth < 4 {
-				popupWidth = width
-			}
-			if popupWidth > width {
-				popupWidth = width
-			}
 			popup := m.renderDetailPopup(popupWidth, bodyAvailable)
-			if len(popup) > bodyAvailable {
-				popup = popup[:bodyAvailable]
-			}
-			if len(popup) > 0 {
-				centered := make([]string, bodyAvailable)
-				for i := range centered {
-					centered[i] = strings.Repeat(" ", width)
-				}
-				top := (bodyAvailable - len(popup)) / 2
-				left := (width - popupWidth) / 2
-				right := width - popupWidth - left
-				for i, line := range popup {
-					row := top + i
-					if row < 0 || row >= len(centered) {
-						continue
-					}
-					centered[row] = strings.Repeat(" ", left) + line + strings.Repeat(" ", right)
-				}
-				body = centered
-			}
+			body = dashboardOverlayPopup(body, popup, width, bodyAvailable, popupWidth)
 		}
 	}
 	help1 := "h/l ←/→ left/right · j/k ↑/↓ up/down · Enter rows: timeline/requests"
-	if m.detailOpen {
+	switch {
+	case m.runtimeOpen:
+		help1 = "Enter/Esc close runtime details · j/k ↑/↓ scroll · g/G top/bottom"
+	case m.detailOpen:
 		help1 = "Enter/Esc close request details · j/k ↑/↓ browse requests · g/G first/last"
-	} else if m.rowMode {
+	case m.rowMode:
 		if m.focus == sectionTimeline {
 			help1 = "j/k ↑/↓ buckets · g/G first/last · Esc back to sections"
 		} else {
 			help1 = "j/k ↑/↓ requests · Enter open details · g/G first/last · Esc back to sections"
 		}
-	} else if dashboardSectionInteractive(m.focus) {
+	case m.focus == sectionRuntime:
+		help1 = "h/l ←/→ left/right · j/k ↑/↓ up/down · Enter runtime details"
+	case dashboardSectionInteractive(m.focus):
 		if m.focus == sectionTimeline {
 			help1 = "h/l ←/→ left/right · j/k ↑/↓ up/down · Enter browse buckets"
 		} else {

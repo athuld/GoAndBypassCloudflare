@@ -64,8 +64,16 @@ func TestBuildDashboardSnapshotFiltersAndAggregates(t *testing.T) {
 	if len(snapshot.Domains) != 2 || snapshot.Domains[0].Name != "example.com" || snapshot.Domains[0].Requests != 3 || snapshot.Domains[0].Failures != 2 || snapshot.Domains[0].AvgMS != 1500 {
 		t.Fatalf("domains = %+v", snapshot.Domains)
 	}
-	if len(snapshot.Timeline) != dashboardTimelineBuckets {
-		t.Fatalf("timeline buckets = %d", len(snapshot.Timeline))
+	if len(snapshot.Timeline) != 12 {
+		t.Fatalf("timeline buckets = %d, want 12 five-minute buckets for 1h", len(snapshot.Timeline))
+	}
+	for i, bucket := range snapshot.Timeline {
+		if bucket.EndUnixMS-bucket.StartUnixMS != int64(5*time.Minute/time.Millisecond) {
+			t.Fatalf("bucket %d width = %d ms", i, bucket.EndUnixMS-bucket.StartUnixMS)
+		}
+		if bucket.StartUnixMS%(int64(5*time.Minute/time.Millisecond)) != 0 {
+			t.Fatalf("bucket %d not clock-aligned: %+v", i, bucket)
+		}
 	}
 	var timelineRequests, timelineFailures int
 	for _, bucket := range snapshot.Timeline {
@@ -82,8 +90,72 @@ func TestBuildDashboardSnapshotFiltersAndAggregates(t *testing.T) {
 		t.Fatalf("recent failures = %+v", snapshot.RecentFailures)
 	}
 	empty := BuildDashboardSnapshot(nil, 15, now)
-	if empty.Requests != 0 || len(empty.Timeline) != dashboardTimelineBuckets {
+	if empty.Requests != 0 || len(empty.Timeline) != 15 {
 		t.Fatalf("empty snapshot = %+v", empty)
+	}
+}
+
+func TestBuildDashboardSnapshotTimelineIsClockAlignedAndStable(t *testing.T) {
+	base := time.Date(2026, 12, 27, 12, 0, 7, 0, time.UTC)
+	for _, tc := range []struct {
+		rangeMinutes int
+		buckets      int
+		width        time.Duration
+	}{
+		{15, 15, time.Minute},
+		{60, 12, 5 * time.Minute},
+		{1440, 24, time.Hour},
+		{10080, 28, 6 * time.Hour},
+		{43200, 30, 24 * time.Hour},
+		{120, dashboardTimelineBuckets, 5 * time.Minute},
+	} {
+		bucketBase := base.Truncate(tc.width)
+		snap := BuildDashboardSnapshot(nil, tc.rangeMinutes, bucketBase)
+		if len(snap.Timeline) != tc.buckets {
+			t.Fatalf("range %d buckets = %d, want %d", tc.rangeMinutes, len(snap.Timeline), tc.buckets)
+		}
+		widthMS := int64(tc.width / time.Millisecond)
+		for i, bucket := range snap.Timeline {
+			if bucket.EndUnixMS-bucket.StartUnixMS != widthMS || bucket.StartUnixMS%widthMS != 0 {
+				t.Fatalf("range %d bucket %d misaligned: %+v", tc.rangeMinutes, i, bucket)
+			}
+			if i > 0 && snap.Timeline[i-1].EndUnixMS != bucket.StartUnixMS {
+				t.Fatalf("range %d bucket gap at %d", tc.rangeMinutes, i)
+			}
+		}
+		// Sub-bucket refreshes must not move any boundary.
+		for _, offset := range []time.Duration{0, 250 * time.Millisecond, time.Second, tc.width - time.Millisecond} {
+			next := BuildDashboardSnapshot(nil, tc.rangeMinutes, bucketBase.Add(offset))
+			if next.Timeline[0].StartUnixMS != snap.Timeline[0].StartUnixMS || next.Timeline[len(next.Timeline)-1].EndUnixMS != snap.Timeline[len(snap.Timeline)-1].EndUnixMS {
+				t.Fatalf("range %d timeline shifted at offset %s: first=%+v next=%+v",
+					tc.rangeMinutes, offset, snap.Timeline[0], next.Timeline[0])
+			}
+		}
+		// Crossing the next clock-aligned boundary advances every bucket by one width.
+		advanced := BuildDashboardSnapshot(nil, tc.rangeMinutes, bucketBase.Add(tc.width))
+		delta := tc.width.Milliseconds()
+		if advanced.Timeline[0].StartUnixMS != snap.Timeline[0].StartUnixMS+delta {
+			t.Fatalf("range %d bucket did not advance by %s: got %+v", tc.rangeMinutes, tc.width, advanced.Timeline[0])
+		}
+	}
+	// An event stays in the same bucket for the whole bucket width.
+	now := time.Date(2026, 12, 27, 12, 2, 0, 0, time.UTC)
+	event := DashboardEvent{TimestampUnixMS: time.Date(2026, 12, 27, 12, 1, 30, 0, time.UTC).UnixMilli(), Source: "html", Status: 200, Success: true, Category: DashboardCategorySuccess}
+	first := BuildDashboardSnapshot([]DashboardEvent{event}, 60, now)
+	for _, offset := range []time.Duration{0, time.Second, 2 * time.Minute} {
+		next := BuildDashboardSnapshot([]DashboardEvent{event}, 60, now.Add(offset))
+		firstIndex, nextIndex := -1, -1
+		for i := range first.Timeline {
+			if first.Timeline[i].Requests > 0 {
+				firstIndex = i
+			}
+			if next.Timeline[i].Requests > 0 {
+				nextIndex = i
+			}
+		}
+		if firstIndex < 0 || firstIndex != nextIndex || first.Timeline[firstIndex].StartUnixMS != next.Timeline[nextIndex].StartUnixMS {
+			t.Fatalf("event bucket shifted at +%s: %d (%+v) vs %d (%+v)", offset, firstIndex, first.Timeline[firstIndex], nextIndex, next.Timeline[nextIndex])
+		}
 	}
 }
 

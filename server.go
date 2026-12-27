@@ -64,6 +64,7 @@ type Server struct {
 	flares       *flareStore
 	ssrfAllow    []netip.Prefix
 	dashboard    *DashboardRecorder
+	startedAt    time.Time
 }
 
 // NewServer creates an HTTP server around the supplied backends.
@@ -75,6 +76,7 @@ func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server
 		logger:    resolveLogger(cfg),
 		flares:    newFlareStore(),
 		ssrfAllow: parseTrustedCIDRs(cfg.SSRFAllowCIDRs),
+		startedAt: time.Now().UTC(),
 	}
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = ""
@@ -202,7 +204,7 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 		traceID = newTraceID()
 	}
 	c.Set("X-Request-ID", traceID)
-	ctx := WithTraceID(c.UserContext(), traceID)
+	ctx := withDashboardCacheObservation(WithTraceID(c.UserContext(), traceID))
 	c.SetUserContext(ctx)
 
 	method := c.Method()
@@ -445,7 +447,19 @@ func (s *Server) parseCommonQuery(c *fiber.Ctx, checkRetries bool) (commonQuery,
 }
 
 func (s *Server) handleHealth(c *fiber.Ctx) error {
-	return c.Status(http.StatusOK).JSON(HealthResponse{Status: "ok"})
+	startedAt := s.startedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	}
+	uptime := int64(time.Since(startedAt).Seconds())
+	if uptime < 0 {
+		uptime = 0
+	}
+	return c.Status(http.StatusOK).JSON(HealthResponse{
+		Status:          "ok",
+		StartedAtUnixMS: startedAt.UnixMilli(),
+		UptimeSeconds:   uptime,
+	})
 }
 
 func (s *Server) handleCookies(c *fiber.Ctx) error {
@@ -712,6 +726,7 @@ func (s *Server) handleTurnstilePost(c *fiber.Ctx) error {
 
 func (s *Server) solveTurnstile(c *fiber.Ctx, req TurnstileRequest) error {
 	start := time.Now()
+	setRequestLogMeta(c, "", req.URL)
 	ctx := c.UserContext()
 	s.log(ctx, slog.LevelDebug, "turnstile solve started", "url", sanitizeURLForLog(req.URL), "sitekey", req.SiteKey, "proxy", safeProxyForLog(req.Proxy))
 	data, err := s.bypasser.GetTurnstileToken(ctx, req, 0)

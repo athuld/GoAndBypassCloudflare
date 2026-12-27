@@ -85,19 +85,28 @@ func (s *Server) recordDashboardRequest(c *fiber.Ctx, start time.Time, traceID, 
 	}
 	meta, _ := c.Locals(requestLogMetaKey).(requestLogMeta)
 	rawURL := meta.url
-	if rawURL == "" {
-		rawURL = string(c.Request().URI().QueryArgs().Peek("url"))
-	}
 	domain := ""
 	if source == "mirror" {
 		domain = dashboardDomainFromURL(targetHost)
+		requestPath := string(c.Request().URI().Path())
+		if requestPath == "" {
+			requestPath = "/"
+		}
+		rawURL = "https://" + strings.TrimSpace(targetHost) + requestPath
+		if query := string(c.Request().URI().QueryString()); query != "" {
+			rawURL += "?" + query
+		}
 	} else {
+		if rawURL == "" {
+			rawURL = string(c.Request().URI().QueryArgs().Peek("url"))
+		}
 		domain = dashboardDomainFromURL(rawURL)
 	}
 	command := meta.cmd
 	if source == "mirror" {
 		command = ""
 	}
+	cacheStatus, cacheSource := dashboardCacheResult(c.UserContext())
 	category, severity, success := classifyDashboardOutcome(status, dashboardOutcomeOverride(c))
 	event := DashboardEvent{
 		TimestampUnixMS: start.UnixMilli(),
@@ -105,8 +114,11 @@ func (s *Server) recordDashboardRequest(c *fiber.Ctx, start time.Time, traceID, 
 		Method:          strings.Clone(method),
 		Source:          strings.Clone(source),
 		Command:         strings.Clone(command),
+		URL:             strings.Clone(sanitizeURLForLog(rawURL)),
 		Domain:          strings.Clone(domain),
 		Status:          status,
+		CacheStatus:     strings.Clone(cacheStatus),
+		CacheSource:     strings.Clone(cacheSource),
 		DurationMS:      roundDashboardMS(float64(elapsed.Microseconds()) / 1000),
 		Bytes:           len(c.Response().Body()),
 		Success:         success,

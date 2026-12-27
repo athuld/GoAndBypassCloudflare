@@ -649,14 +649,21 @@ func flareSessionCookiesForURL(cookies []CookieInfo, rawURL string) []CookieInfo
 }
 
 func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOptions) (*FlareRequestResult, bool) {
-	if !b.cfg.CacheEnabled || opts.ReturnScreenshot {
+	if !b.cfg.CacheEnabled {
+		markDashboardCacheDisabled(ctx)
+		return nil, false
+	}
+	if opts.ReturnScreenshot {
+		markDashboardCacheMiss(ctx)
 		return nil, false
 	}
 	if opts.Method != "" && !strings.EqualFold(opts.Method, "GET") {
+		markDashboardCacheMiss(ctx)
 		return nil, false
 	}
 	if opts.Session {
 		if strings.TrimSpace(opts.SessionUserAgent) == "" {
+			markDashboardCacheMiss(ctx)
 			return nil, false
 		}
 		filtered := flareSessionCookiesForURL(opts.SessionCookies, opts.URL)
@@ -665,8 +672,10 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		start := time.Now()
 		data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, opts.SessionUserAgent, "html")
 		if !ok || data == nil {
+			markDashboardCacheMiss(ctx)
 			return nil, false
 		}
+		markDashboardCacheHit(ctx, "session")
 		details := mergeCookieDetails(filtered, data.Cookies, opts.URL)
 		all := preserveCookieDetails(append(append([]CookieInfo(nil), opts.SessionCookies...), opts.Cookies...), data.Cookies, opts.URL)
 		html := ""
@@ -684,6 +693,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		}, true
 	}
 	if len(opts.Cookies) > 0 {
+		markDashboardCacheMiss(ctx)
 		return nil, false
 	}
 	key := cacheKey(opts.URL, opts.Proxy)
@@ -693,10 +703,12 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		if b.responses != nil {
 			b.responses.Delete(respKey)
 		}
+		markDashboardCacheMiss(ctx)
 		return nil, false
 	}
 	if opts.WaitInSeconds == 0 && b.responses != nil {
 		if cachedResp := b.responses.Get(respKey); cachedResp != nil {
+			markDashboardCacheHit(ctx, "response")
 			details := mergeCookieDetails(cached.CookieDetails, cached.Cookies, opts.URL)
 			all := mergeCookieDetails(cached.AllCookies, cached.Cookies, opts.URL)
 			if len(all) == 0 {
@@ -732,6 +744,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 	start := time.Now()
 	data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, cached.UserAgent, "html")
 	if !ok || data == nil {
+		markDashboardCacheMiss(ctx)
 		return nil, false
 	}
 	details := mergeCookieDetails(cached.CookieDetails, data.Cookies, opts.URL)
@@ -745,7 +758,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 			ip := *cached.ExitIP
 			exitIP = &ip
 		}
-		b.Cache.SetDetailed(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP, details, all)
+		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP, details, all)
 	}
 	html := ""
 	if !opts.ReturnOnlyCookies {
@@ -757,6 +770,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 			ContentType: data.ContentType, UserAgent: data.UserAgent, Cookies: data.Cookies,
 		}, b.cfg.CookieTTL)
 	}
+	markDashboardCacheHit(ctx, "cookies")
 	b.log(ctx, slog.LevelInfo, "flare request served from cache", "url", sanitizeURLForLog(opts.URL), "final_url", sanitizeURLForLog(data.URL), "status_code", data.StatusCode, "bytes", len(data.HTML), "cookies_count", len(details), "duration_ms", time.Since(start).Milliseconds())
 	return &FlareRequestResult{
 		URL:        data.URL,
@@ -913,7 +927,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 			ip := b.getExitIP(jobCtx, opts.Proxy)
 			exitIP = &ip
 		}
-		b.Cache.SetDetailed(cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
+		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
 		if !opts.ReturnOnlyCookies && b.responses != nil {
 			b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
 				HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, Cookies: cookieMap,

@@ -32,18 +32,34 @@ type fakeBypass struct {
 	invalidated []string
 	lastTS      TurnstileRequest
 	calls       int
+	cacheStatus string
+	cacheSource string
+}
+
+func (f *fakeBypass) markCache(ctx context.Context) {
+	switch f.cacheStatus {
+	case DashboardCacheHit:
+		markDashboardCacheHit(ctx, f.cacheSource)
+	case DashboardCacheMiss:
+		markDashboardCacheMiss(ctx)
+	case DashboardCacheDisabled:
+		markDashboardCacheDisabled(ctx)
+	}
 }
 
 func (f *fakeBypass) GetOrGenerateCookies(ctx context.Context, rawURL, proxy string, bypass bool) (*BrowserData, error) {
 	f.calls++
+	f.markCache(ctx)
 	return f.cookiesResp, f.err
 }
 func (f *fakeBypass) GetOrGenerateHTML(ctx context.Context, rawURL, proxy string, bypass bool) (*BrowserData, error) {
 	f.calls++
+	f.markCache(ctx)
 	return f.htmlResp, f.err
 }
 func (f *fakeBypass) FetchBytes(ctx context.Context, rawURL, proxy string, bypass bool) (*BrowserData, error) {
 	f.calls++
+	f.markCache(ctx)
 	return f.fetchResp, f.err
 }
 func (f *fakeBypass) GetTurnstileToken(ctx context.Context, req TurnstileRequest, timeout time.Duration) (*TurnstileToken, error) {
@@ -59,14 +75,24 @@ func (f *fakeBypass) InvalidateCookies(u, p string) { f.invalidated = append(f.i
 func (f *fakeBypass) Cleanup()                      { f.cleanups++ }
 
 type fakeMirror struct {
-	resp    *MirrorResponse
-	err     error
-	inputs  []MirrorInput
-	cleaned int
+	resp        *MirrorResponse
+	err         error
+	inputs      []MirrorInput
+	cleaned     int
+	cacheStatus string
+	cacheSource string
 }
 
 func (f *fakeMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*MirrorResponse, error) {
 	f.inputs = append(f.inputs, input)
+	switch f.cacheStatus {
+	case DashboardCacheHit:
+		markDashboardCacheHit(ctx, f.cacheSource)
+	case DashboardCacheMiss:
+		markDashboardCacheMiss(ctx)
+	case DashboardCacheDisabled:
+		markDashboardCacheDisabled(ctx)
+	}
 	return f.resp, f.err
 }
 func (f *fakeMirror) Cleanup() { f.cleaned++ }
@@ -621,7 +647,9 @@ func TestHealthEndpointPublic(t *testing.T) {
 		t.Fatalf("health status = %d", resp.StatusCode)
 	}
 	body := jsonBody(t, resp)
-	if len(body) != 1 || body["status"] != "ok" {
+	startedAt, _ := body["started_at_ms"].(float64)
+	uptime, hasUptime := body["uptime_seconds"].(float64)
+	if body["status"] != "ok" || startedAt <= 0 || !hasUptime || uptime < 0 || len(body) != 3 {
 		t.Fatalf("unexpected health body: %v", body)
 	}
 	resp = doReq(app, http.MethodGet, "/health", nil, map[string]string{"Origin": "https://example.com"})

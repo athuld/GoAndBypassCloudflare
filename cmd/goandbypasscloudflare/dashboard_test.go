@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -76,19 +78,22 @@ func dashboardTestEvents(now time.Time) []cf.DashboardEvent {
 		{
 			TimestampUnixMS: now.Add(-2 * time.Minute).UnixMilli(),
 			RequestID:       "one", Method: "POST", Source: "flaresolverr", Command: "request.get",
-			Domain: "example.com", Status: 200, DurationMS: 1200, Bytes: 100,
+			URL: "https://example.com/api/one", Domain: "example.com", Status: 200,
+			CacheStatus: cf.DashboardCacheHit, CacheSource: "response", DurationMS: 1200, Bytes: 100,
 			Success: true, Category: cf.DashboardCategorySuccess,
 		},
 		{
 			TimestampUnixMS: now.Add(-time.Minute).UnixMilli(),
 			RequestID:       "two", Method: "GET", Source: "html",
-			Domain: "example.org", Status: 500, DurationMS: 3000, Bytes: 200,
+			URL: "https://example.org/private/two?token=%2A%2A%2A", Domain: "example.org", Status: 500,
+			CacheStatus: cf.DashboardCacheMiss, DurationMS: 3000, Bytes: 200,
 			Success: false, Category: cf.DashboardCategoryInternal, Severity: cf.DashboardSeverityError,
 		},
 		{
 			TimestampUnixMS: now.Add(-30 * time.Second).UnixMilli(),
 			RequestID:       "three", Method: "GET", Source: "mirror",
-			Domain: "example.net", Status: 403, DurationMS: 500, Bytes: 50,
+			URL: "https://example.net/three/path", Domain: "example.net", Status: 403,
+			CacheStatus: cf.DashboardCacheMiss, DurationMS: 500, Bytes: 50,
 			Success: false, Category: cf.DashboardCategoryBlocked, Severity: cf.DashboardSeverityError,
 		},
 	}
@@ -154,7 +159,7 @@ func TestDashboardModelViewNavigationAndHelp(t *testing.T) {
 		"h/l ←/→ left/right", "j/k ↑/↓ up/down", "Enter rows: timeline/requests",
 		"1-5 range (15m 1h 24h 7d 30d)", "p/space pause", "r refresh", "q/ctrl+c quit",
 		"example.com", "request.get", "flaresolverr", "500", "403",
-		"█", "░", "▓", "Graph",
+		"█", "░", "▓", "Graph", "Cache", "HIT", "MISS",
 	} {
 		if !strings.Contains(view, text) {
 			t.Errorf("view missing %q:\n%s", text, view)
@@ -293,9 +298,9 @@ func TestDashboardModelViewNavigationAndHelp(t *testing.T) {
 	view = model.View()
 	for _, text := range []string{
 		"Request details", "2026-12-27 11:59:30 UTC", "Request ID", "three",
-		"Method", "GET", "Source", "mirror", "Domain", "example.net",
-		"403 · failure", "500ms", "50 B", "Outcome", "blocked", "Severity", "error",
-		"Enter/Esc close request details",
+		"Method", "GET", "Source", "mirror", "URL", "https://example.net/three/path",
+		"Domain", "example.net", "403 · failure", "Cache", "MISS", "500ms", "50 B",
+		"Outcome", "blocked", "Severity", "error", "Enter/Esc close request details",
 	} {
 		if !strings.Contains(view, text) {
 			t.Errorf("popup view missing %q:\n%s", text, view)
@@ -608,19 +613,33 @@ func TestDashboardInteractiveSectionsPopupAndMouseClick(t *testing.T) {
 
 	// Summary panels do not allow Enter/row mode.
 	for _, section := range []int{
-		sectionOverview, sectionRuntime, sectionSources, sectionFailures,
+		sectionOverview, sectionSources, sectionFailures,
 		sectionStatuses, sectionDomains, sectionCommands,
 	} {
 		model.focus = section
 		model.rowMode = false
 		model.detailOpen = false
+		model.runtimeOpen = false
 		model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if model.rowMode {
-			t.Fatalf("section %q should not enter row mode", dashboardSectionTitles[section])
+		if model.rowMode || model.detailOpen || model.runtimeOpen {
+			t.Fatalf("section %q should not enter row mode or open a popup", dashboardSectionTitles[section])
 		}
 		if strings.Contains(model.View(), dashboardSectionTitles[section]+" · rows") {
 			t.Fatalf("section %q rendered row-mode title", dashboardSectionTitles[section])
 		}
+	}
+	// Runtime opens its own details popup directly, without row mode.
+	model.focus = sectionRuntime
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !model.runtimeOpen || model.rowMode || model.detailOpen {
+		t.Fatalf("Runtime Enter state runtimeOpen=%v rowMode=%v detailOpen=%v", model.runtimeOpen, model.rowMode, model.detailOpen)
+	}
+	if view := model.View(); !strings.Contains(view, "Runtime details") || !strings.Contains(view, "Enter/Esc close runtime details") {
+		t.Fatalf("runtime details popup missing:\n%s", view)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if model.runtimeOpen {
+		t.Fatal("Esc should close runtime details popup")
 	}
 
 	// Timeline rows are interactive (bucket highlight/detail), but do not open a request popup.
@@ -726,11 +745,11 @@ func TestFetchDashboardRuntime(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/health":
-			io.WriteString(w, `{"status":"ok"}`)
+			io.WriteString(w, `{"status":"ok","started_at_ms":1700000000000,"uptime_seconds":42}`)
 		case "/browsers":
-			io.WriteString(w, `{"total":2,"available":1,"busy":1,"restarting":0,"browsers":[]}`)
+			io.WriteString(w, `{"total":2,"available":1,"busy":1,"restarting":0,"browsers":[{"index":0,"state":"busy","jobs":1,"pid":123},{"index":1,"state":"available","jobs":0}]}`)
 		case "/cache/stats":
-			io.WriteString(w, `{"cached_entries":7,"total_hostnames":3,"hostnames":["a"]}`)
+			io.WriteString(w, `{"cached_entries":7,"total_hostnames":3,"hostnames":["a.example","b.example","c.example"]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -741,11 +760,271 @@ func TestFetchDashboardRuntime(t *testing.T) {
 		t.Fatalf("runtime state = %+v authSeen=%q", state, authSeen)
 	}
 	if state.BrowsersTotal != 2 || state.BrowsersAvailable != 1 || state.BrowsersBusy != 1 ||
-		state.CacheEntries != 7 || state.CacheHostnames != 3 {
+		state.CacheEntries != 7 || state.CacheHostnames != 3 ||
+		state.StartedAtUnixMS != 1700000000000 || state.UptimeSeconds != 42 {
 		t.Fatalf("runtime metrics = %+v", state)
+	}
+	if len(state.Browsers) != 2 || state.Browsers[0].State != "busy" || state.Browsers[0].PID == nil || *state.Browsers[0].PID != 123 {
+		t.Fatalf("runtime browsers = %+v", state.Browsers)
+	}
+	if !reflect.DeepEqual(state.CacheDomains, []string{"a.example", "b.example", "c.example"}) {
+		t.Fatalf("runtime cache domains = %v", state.CacheDomains)
 	}
 	offline := fetchDashboardRuntime(context.Background(), cf.NewClient("http://127.0.0.1:1", ""), "http://127.0.0.1:1")
 	if !offline.Loaded || offline.Online {
 		t.Fatalf("offline runtime = %+v", offline)
+	}
+}
+
+func TestDashboardRuntimePopupUptimeDomainsAndScroll(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	model, _ := newDashboardTestModel(t, now, dashboardTestEvents(now))
+	pid := 123
+	domains := make([]string, 0, 14)
+	for i := 1; i <= 14; i++ {
+		domains = append(domains, fmt.Sprintf("domain-%02d.example", i))
+	}
+	model.Update(dashboardRuntimeMsg{state: dashboardRuntime{
+		URL: "http://127.0.0.1:8191", Loaded: true, Online: true,
+		StartedAtUnixMS: now.Add(-90 * time.Second).UnixMilli(), UptimeSeconds: 90,
+		BrowsersTotal: 2, BrowsersAvailable: 1, BrowsersBusy: 1, BrowsersRestarting: 0,
+		Browsers: []cf.BrowserStats{
+			{Index: 0, State: "busy", Jobs: 1, PID: &pid},
+			{Index: 1, State: "available", Jobs: 0},
+		},
+		CacheEntries: 7, CacheHostnames: len(domains), CacheDomains: domains,
+	}})
+	view := model.View()
+	for _, text := range []string{"uptime 1m 30s", "online · http://127.0.0.1:8191", "7 entries", "14 hostnames"} {
+		if !strings.Contains(view, text) {
+			t.Errorf("runtime/header view missing %q:\n%s", text, view)
+		}
+	}
+	if !strings.Contains(view, "∞") && !strings.Contains(view, "14 hostnames") {
+		t.Fatalf("hostname count missing:\n%s", view)
+	}
+
+	// Keyboard navigation: Overview -> Runtime, Enter opens runtime details.
+	model.Update(dashboardTestKey("l"))
+	if model.focus != sectionRuntime {
+		t.Fatalf("focus = %d, want runtime", model.focus)
+	}
+	if view = model.View(); !strings.Contains(view, "Enter runtime details") {
+		t.Fatalf("runtime focus hint missing:\n%s", view)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !model.runtimeOpen || model.rowMode || model.detailOpen {
+		t.Fatalf("runtime popup state runtimeOpen=%v rowMode=%v detailOpen=%v", model.runtimeOpen, model.rowMode, model.detailOpen)
+	}
+	view = model.View()
+	for _, text := range []string{
+		"Runtime details", "Server", "http://127.0.0.1:8191", "Status", "online",
+		"Uptime", "1m 30s", "Started", "2026-12-27 11:58:30 UTC",
+		"Browser pool", "1 available / 2 total", "busy 1", "restarting 0",
+		"Browser 0", "busy · jobs 1 · pid 123", "Browser 1", "available · jobs 0 · pid —",
+		"Cache", "7 entries", "Hostnames", "14", "Domains",
+		"domain-01.example", "domain-14.example", "History", "Events", "3 retained",
+		"History err", "Playback", "LIVE · range 1h · refresh 1s",
+		"Enter/Esc close runtime details", "j/k ↑/↓ scroll",
+	} {
+		if !strings.Contains(view, text) {
+			t.Errorf("runtime popup missing %q:\n%s", text, view)
+		}
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if model.runtimeOpen {
+		t.Fatal("Enter should close runtime popup")
+	}
+
+	// Narrow terminal scrolls through every detail line, including all cached domains.
+	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	model.focus = sectionRuntime
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !model.runtimeOpen {
+		t.Fatal("runtime popup did not open in narrow mode")
+	}
+	view = model.View()
+	lines := strings.Split(view, "\n")
+	if len(lines) > 24 {
+		t.Fatalf("narrow runtime popup height = %d > 24", len(lines))
+	}
+	for i, line := range lines {
+		if width := runewidth.StringWidth(line); width > 80 {
+			t.Errorf("narrow runtime popup line %d width = %d > 80: %q", i, width, line)
+		}
+	}
+	if !strings.Contains(view, "Runtime details") {
+		t.Fatalf("narrow runtime popup missing title:\n%s", view)
+	}
+	maxScroll := model.maxRuntimeScroll()
+	if maxScroll <= 0 {
+		t.Fatalf("expected scrollable narrow runtime popup, maxScroll=%d", maxScroll)
+	}
+	model.Update(dashboardTestKey("j"))
+	if model.runtimeScroll != 1 {
+		t.Fatalf("j runtime scroll = %d, want 1", model.runtimeScroll)
+	}
+	model.Update(dashboardTestKey("G"))
+	if model.runtimeScroll != maxScroll {
+		t.Fatalf("G runtime scroll = %d, want %d", model.runtimeScroll, maxScroll)
+	}
+	model.Update(dashboardTestKey("g"))
+	if model.runtimeScroll != 0 {
+		t.Fatalf("g runtime scroll = %d, want 0", model.runtimeScroll)
+	}
+	var all strings.Builder
+	for _, line := range model.runtimeDetailContent(dashboardPopupWidth(80, 72)) {
+		all.WriteString(line.text)
+		all.WriteByte('\n')
+	}
+	for _, domain := range domains {
+		if !strings.Contains(all.String(), domain) {
+			t.Errorf("runtime popup content missing cached domain %q", domain)
+		}
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if model.runtimeOpen {
+		t.Fatal("Esc should close narrow runtime popup")
+	}
+
+	// Mouse click on the Runtime panel opens the popup; another click closes it.
+	model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	model.focus = sectionOverview
+	model.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 70, Y: 4})
+	if model.focus != sectionRuntime || !model.runtimeOpen {
+		t.Fatalf("runtime click state focus=%d runtimeOpen=%v", model.focus, model.runtimeOpen)
+	}
+	model.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, X: 1, Y: 1})
+	if model.runtimeOpen {
+		t.Fatal("click while runtime popup open should close it")
+	}
+}
+
+func TestDashboardTimelineTracksLatestBucketUntilBrowsing(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 7, 0, time.UTC)
+	model, _ := newDashboardTestModel(t, now, dashboardTestEvents(now))
+	latest := len(model.snapshot.Timeline) - 1
+	if latest != 11 {
+		t.Fatalf("1h timeline buckets = %d, want 12", len(model.snapshot.Timeline))
+	}
+	if model.selections[sectionTimeline] != latest {
+		t.Fatalf("section-mode timeline selection = %d, want latest %d", model.selections[sectionTimeline], latest)
+	}
+	model.focus = sectionTimeline
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !model.rowMode {
+		t.Fatal("timeline should enter row mode")
+	}
+	model.Update(dashboardTestKey("k"))
+	if model.selections[sectionTimeline] != latest-1 {
+		t.Fatalf("timeline k selection = %d, want %d", model.selections[sectionTimeline], latest-1)
+	}
+	model.Update(dashboardTickMsg(now))
+	if model.selections[sectionTimeline] != latest-1 {
+		t.Fatalf("timeline row-mode selection was reset to %d", model.selections[sectionTimeline])
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model.Update(dashboardTickMsg(now))
+	if model.selections[sectionTimeline] != latest {
+		t.Fatalf("section-mode timeline did not return to latest: %d", model.selections[sectionTimeline])
+	}
+	// Advancing the clock by a full 5m bucket keeps the selection on the new latest bucket.
+	next := now.Add(5 * time.Minute)
+	model.nowFn = func() time.Time { return next }
+	model.Update(dashboardTickMsg(next))
+	if model.selections[sectionTimeline] != len(model.snapshot.Timeline)-1 {
+		t.Fatalf("timeline selection did not follow latest after bucket advance: %d", model.selections[sectionTimeline])
+	}
+	if got := model.snapshot.Timeline[model.selections[sectionTimeline]]; got.EndUnixMS != next.Truncate(5*time.Minute).Add(5*time.Minute).UnixMilli() {
+		t.Fatalf("latest timeline bucket end = %d, want %d", got.EndUnixMS, next.Truncate(5*time.Minute).Add(5*time.Minute).UnixMilli())
+	}
+}
+
+func TestDashboardTableWidthsCacheColumnsAndColors(t *testing.T) {
+	headers := []string{"Time", "Method", "Source/Command", "Status", "Cache", "Domain", "Dur"}
+	weights := []int{1, 1, 3, 1, 1, 2, 1}
+	widths := dashboardTableWidths(headers, weights, 56)
+	sum := 0
+	for i, width := range widths {
+		if width < 1 {
+			t.Fatalf("width %d = %d", i, width)
+		}
+		sum += width
+	}
+	if sum+len(headers)-1 != 56 {
+		t.Fatalf("table widths = %v sum=%d, want content width 56", widths, sum+len(headers)-1)
+	}
+	if again := dashboardTableWidths(headers, weights, 56); !reflect.DeepEqual(widths, again) {
+		t.Fatalf("table widths not deterministic: %v vs %v", widths, again)
+	}
+	// Narrow widths shrink deterministically while preserving columns.
+	narrow := dashboardTableWidths(headers, weights, 24)
+	narrowSum := 0
+	for _, width := range narrow {
+		if width < 1 {
+			t.Fatalf("narrow width = %v", narrow)
+		}
+		narrowSum += width
+	}
+	if narrowSum+len(headers)-1 != 24 {
+		t.Fatalf("narrow widths = %v sum=%d", narrow, narrowSum+len(headers)-1)
+	}
+	// Bars snap to a stable nice axis instead of changing on every count.
+	if got := dashboardNiceAxisMax(3); got != 5 {
+		t.Fatalf("nice axis(3) = %d, want 5", got)
+	}
+	if got := dashboardNiceAxisMax(7); got != 10 {
+		t.Fatalf("nice axis(7) = %d, want 10", got)
+	}
+	rowsA := dashboardStatRows([]cf.DashboardStat{{Name: "html", Requests: 3, Failures: 1}}, 8)
+	rowsB := dashboardStatRows([]cf.DashboardStat{{Name: "html", Requests: 4, Failures: 1}}, 8)
+	if rowsA[0][4] == rowsB[0][4] && len(rowsA[0][4]) != len("████░░░░") {
+		t.Fatalf("bar width changed: %q vs %q", rowsA[0][4], rowsB[0][4])
+	}
+
+	cacheCases := []struct {
+		event  cf.DashboardEvent
+		text   string
+		detail string
+		style  string
+	}{
+		{cf.DashboardEvent{CacheStatus: cf.DashboardCacheHit, CacheSource: "response"}, "HIT", "HIT · response", ansiGreen + ansiBold},
+		{cf.DashboardEvent{CacheStatus: cf.DashboardCacheMiss}, "MISS", "MISS", ansiYellow},
+		{cf.DashboardEvent{CacheStatus: cf.DashboardCacheDisabled}, "OFF", "OFF", ansiGray},
+		{cf.DashboardEvent{}, "—", "—", ansiGray},
+	}
+	for _, tc := range cacheCases {
+		if got := dashboardCacheText(tc.event); got != tc.text {
+			t.Errorf("cache text(%+v) = %q, want %q", tc.event, got, tc.text)
+		}
+		if got := dashboardCacheDetail(tc.event); got != tc.detail {
+			t.Errorf("cache detail(%+v) = %q, want %q", tc.event, got, tc.detail)
+		}
+		if got := dashboardCacheStyle(tc.event); got != tc.style {
+			t.Errorf("cache style(%+v) = %q, want %q", tc.event, got, tc.style)
+		}
+	}
+
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	model, _ := newDashboardTestModel(t, now, dashboardTestEvents(now))
+	model.color = true
+	lines := model.panelContent(sectionRecentRequests, 58, 5)
+	if !strings.Contains(lines[0].text, "Cache") {
+		t.Fatalf("recent requests header missing Cache: %q", lines[0].text)
+	}
+	if !strings.Contains(lines[1].text, "MISS") {
+		t.Fatalf("recent requests row missing MISS: %q", lines[1].text)
+	}
+	if !dashboardLineHasStyle(lines[1], ansiYellow) || !dashboardLineHasStyle(lines[3], ansiGreen+ansiBold) {
+		t.Fatalf("cache cell colors missing: line1=%+v line3=%+v", lines[1].segments, lines[3].segments)
+	}
+	failureLines := model.panelContent(sectionRecentFailures, 58, 5)
+	if !strings.Contains(failureLines[0].text, "Cache") || !strings.Contains(failureLines[1].text, "MISS") {
+		t.Fatalf("recent failures missing cache column: %q / %q", failureLines[0].text, failureLines[1].text)
+	}
+	// Timeline uses fixed aligned buckets and a stable axis label.
+	timeline := model.panelContent(sectionTimeline, 58, 5)
+	if !strings.Contains(timeline[0].text, "max ") || !strings.Contains(timeline[0].text, "axis ") {
+		t.Fatalf("timeline scale missing axis: %q", timeline[0].text)
 	}
 }

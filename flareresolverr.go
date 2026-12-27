@@ -904,7 +904,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	}
 	pageHTML := ""
 	if !opts.ReturnOnlyCookies {
-		pageHTML, _ = p.HTML(jobCtx)
+		pageHTML, _ = p.StableHTML(jobCtx, b.cfg)
 	}
 	screenshot := ""
 	if opts.ReturnScreenshot {

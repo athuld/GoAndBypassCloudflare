@@ -568,11 +568,13 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 	b.log(ctx, slog.LevelDebug, "cookie lookup started", "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "bypass_cache", bypassCache, "cache_enabled", b.cfg.CacheEnabled, "cache_key", key)
 	if !bypassCache {
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
+			markDashboardCacheHit(ctx, "cookies")
 			b.log(ctx, slog.LevelInfo, "cookies served from cache", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
 	}
 	if !b.cfg.CacheEnabled {
+		markDashboardCacheDisabled(ctx)
 		return b.runInBrowser(ctx, rawURL, proxy, key, false, "cookies")
 	}
 	mu := b.inflightLock(key)
@@ -590,6 +592,7 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 			}
 		}
 		if accept {
+			markDashboardCacheHit(ctx, "cookies")
 			b.log(ctx, slog.LevelInfo, "cookies served from cache after wait", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
 			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
 		}
@@ -718,6 +721,11 @@ func (b *CFBypasser) GetTurnstileToken(ctx context.Context, req TurnstileRequest
 }
 
 func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string, restore bool, mode string) (*BrowserData, error) {
+	if !b.cfg.CacheEnabled {
+		markDashboardCacheDisabled(ctx)
+	} else {
+		markDashboardCacheMiss(ctx)
+	}
 	b.Cache.ClearExpired()
 	if b.responses != nil {
 		b.responses.ClearExpired()
@@ -725,6 +733,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	respKey := responseCacheKey(mode, rawURL, proxy)
 	if restore && b.cfg.CacheEnabled && (mode == "html" || mode == "fetch") {
 		if cached := b.responses.Get(respKey); cached != nil {
+			markDashboardCacheHit(ctx, "response")
 			b.log(ctx, slog.LevelInfo, "response served from cache", "mode", mode, "url", sanitizeURLForLog(rawURL), "bytes", len(cached.HTML)+len(cached.Body))
 			return cached, nil
 		}
@@ -736,6 +745,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 			cachedCookies = cached.Cookies
 			cachedUA = cached.UserAgent
+			markDashboardCacheHit(ctx, "cookies")
 			b.log(ctx, slog.LevelDebug, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
 		}
 	}
@@ -749,7 +759,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 					b.responses.Set(respKey, data, b.cfg.CookieTTL)
 				}
 				if len(data.Cookies) > 0 {
-					b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, nil)
+					b.Cache.SetWithHostname(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, nil)
 				}
 			}
 			b.log(ctx, slog.LevelDebug, "response completed via http fast path", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode, "bytes", len(data.HTML)+len(data.Body), "cookies_count", len(data.Cookies))
@@ -790,7 +800,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 			ip := b.getExitIP(ctx, proxy)
 			exitIP = &ip
 		}
-		b.Cache.Set(key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP)
+		b.Cache.SetWithHostname(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP)
 		if b.responses != nil && (mode == "html" || mode == "fetch") {
 			b.responses.Set(respKey, data, b.cfg.CookieTTL)
 		}

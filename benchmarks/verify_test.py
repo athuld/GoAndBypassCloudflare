@@ -227,6 +227,47 @@ class TerminalDashboard(unittest.TestCase):
         self.assertIn("Markdown report: RESULTS.md", final)
         dashboard.close()
 
+    def test_live_results_update_before_finish(self):
+        stream = io.StringIO()
+        dashboard = tui.Dashboard(stream=stream, tty=True, color=False, width=120, ticker=False)
+        fixture = fixture_result()
+        dashboard.configure(
+            rounds=2,
+            products=[("goandbypasscloudflare", "GoAndBypassCloudflare"),
+                      ("trawl", "TRAWL economy")],
+            sites=fixture["sites"], session_products=["goandbypasscloudflare"], total_requests=12,
+        )
+        dashboard.start()
+        dashboard.set_product("goandbypasscloudflare", 1)
+        dashboard.set_target(fixture["sites"][0], 1, 1)
+        stream.seek(0)
+        stream.truncate(0)
+        dashboard.request_finished({
+            "product": "goandbypasscloudflare", "round": 1, "site": "example",
+            "mode": "default", "attempt": 1, "clientMs": 1234, "verified": True,
+            "cpuSeconds": 0.25, "peak": {"working": 1024**2},
+        })
+        first = stream.getvalue()
+        for text in ["Live results", "Overview", "Per-site timings",
+                     "GoAndBypassCloudflare", "1/1", "1.2s", "Verified"]:
+            self.assertIn(text, first)
+        self.assertNotIn("Cloudflare interstitial page-access comparison", first)
+        stream.seek(0)
+        stream.truncate(0)
+        dashboard.request_finished({
+            "product": "goandbypasscloudflare", "round": 1, "site": "example",
+            "mode": "default", "attempt": 2, "clientMs": 2000, "verified": True,
+            "cpuSeconds": 0.25, "peak": {"working": 1024**2},
+        })
+        second = stream.getvalue()
+        self.assertIn("2/2", second)
+        self.assertIn("2.0s", second)
+        for frame in second.split(tui.HOME)[1:]:
+            for row in frame.split(tui.CLEAR_LINE):
+                row = row.rstrip("\n")
+                self.assertLessEqual(tui.visible_width(row), 119)
+        dashboard.close()
+
     def test_non_tty_dashboard_prints_plain_final_tables_only(self):
         stream = io.StringIO()
         dashboard = tui.Dashboard(stream=stream, tty=False, color=False, ticker=False)

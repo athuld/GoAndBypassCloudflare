@@ -20,14 +20,15 @@ import (
 )
 
 type cliConfig struct {
-	host        string
-	port        int
-	workers     int
-	logLevel    string
-	browsers    int
-	headless    bool
-	enableCache bool
-	authToken   string
+	host                 string
+	port                 int
+	workers              int
+	logLevel             string
+	browsers             int
+	headless             bool
+	enableCache          bool
+	authToken            string
+	dashboardHistoryFile string
 }
 
 func envIntOr(key string, def int) int {
@@ -54,6 +55,10 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 		defLogLevel = "info"
 	}
 	defCache := envBoolOr("CF_CACHE_ENABLED", true)
+	defDashboardHistory := os.Getenv("CF_DASHBOARD_HISTORY_FILE")
+	if defDashboardHistory == "" {
+		defDashboardHistory = "dashboard-history.jsonl"
+	}
 	cfg := cliConfig{}
 	fs := flag.NewFlagSet("goandbypasscloudflare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -65,6 +70,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.headless, "headless", true, "Run browsers headless (always enabled; accepted for compatibility)")
 	fs.BoolVar(&cfg.enableCache, "enable-cache", defCache, "Cache clearance cookies and reuse mirror sessions; set false to disable (env CF_CACHE_ENABLED)")
 	fs.StringVar(&cfg.authToken, "auth-token", "", "Require this value in the x-auth-token header on every request (env CF_AUTH_TOKEN)")
+	fs.StringVar(&cfg.dashboardHistoryFile, "dashboard-history-file", defDashboardHistory, "Path to persistent JSONL request history (env CF_DASHBOARD_HISTORY_FILE)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -95,6 +101,7 @@ func applyEnv(cfg cliConfig) {
 		_ = os.Setenv("CF_AUTH_TOKEN", cfg.authToken)
 	}
 	_ = os.Setenv("CF_LOG_LEVEL", cfg.logLevel)
+	_ = os.Setenv("CF_DASHBOARD_HISTORY_FILE", cfg.dashboardHistoryFile)
 }
 
 func cliLogLevel(raw string) slog.Level {
@@ -136,6 +143,9 @@ func healthcheck() int {
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "healthcheck" {
 		return healthcheck()
+	}
+	if len(args) > 0 && args[0] == "dashboard" {
+		return runDashboard(args[1:])
 	}
 	cfg, err := parseFlags(args, os.Stderr)
 	if err != nil {

@@ -57,15 +57,17 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
         /usr/share/doc /usr/share/man /usr/share/locale \
     && useradd --create-home --uid 1000 app \
-    && install -d -o app -g app /app
+    && install -d -o app -g app /app /data
 COPY --from=camoufox-slim /opt/camoufox /opt/camoufox
 COPY --from=builder /out/goandbypasscloudflare /usr/local/bin/goandbypasscloudflare
 WORKDIR /app
 ENV CF_HEADLESS=true \
     CF_BROWSERS=3 \
     CF_CACHE_ENABLED=true \
+    CF_DASHBOARD_HISTORY_FILE=/data/dashboard-history.jsonl \
     PORT=8191
 USER app
 EXPOSE 8191
+VOLUME ["/data"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/goandbypasscloudflare"]

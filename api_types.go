@@ -35,9 +35,12 @@ const (
 	HeaderRequestID      = "X-Request-ID"
 )
 
-// HealthResponse is returned by GET /health.
+// HealthResponse is returned by GET /health. StartedAtUnixMS and UptimeSeconds
+// are optional, omitted when zero for backwards-compatible manual responses.
 type HealthResponse struct {
-	Status string `json:"status"`
+	Status          string `json:"status"`
+	StartedAtUnixMS int64  `json:"started_at_ms"`
+	UptimeSeconds   int64  `json:"uptime_seconds"`
 }
 
 // ErrorResponse is returned for API errors that carry a single detail string.

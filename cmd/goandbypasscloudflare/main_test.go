@@ -172,3 +172,39 @@ func TestCLILogLevelEnvHelpersAndHealthcheck(t *testing.T) {
 		t.Fatalf("run invalid flags = %d", code)
 	}
 }
+
+func TestDashboardHistoryCLIFlagsAndSubcommand(t *testing.T) {
+	t.Setenv("CF_DASHBOARD_HISTORY_FILE", "")
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil || cfg.dashboardHistoryFile != "dashboard-history.jsonl" {
+		t.Fatalf("default dashboard history = %q err=%v", cfg.dashboardHistoryFile, err)
+	}
+	t.Setenv("CF_DASHBOARD_HISTORY_FILE", "/tmp/custom.jsonl")
+	cfg, err = parseFlags(nil, io.Discard)
+	if err != nil || cfg.dashboardHistoryFile != "/tmp/custom.jsonl" {
+		t.Fatalf("env dashboard history = %q err=%v", cfg.dashboardHistoryFile, err)
+	}
+	cfg, err = parseFlags([]string{"--dashboard-history-file", "/tmp/flag.jsonl"}, io.Discard)
+	if err != nil || cfg.dashboardHistoryFile != "/tmp/flag.jsonl" {
+		t.Fatalf("flag dashboard history = %q err=%v", cfg.dashboardHistoryFile, err)
+	}
+	applyEnv(cfg)
+	if got := os.Getenv("CF_DASHBOARD_HISTORY_FILE"); got != "/tmp/flag.jsonl" {
+		t.Fatalf("CF_DASHBOARD_HISTORY_FILE = %q", got)
+	}
+	oldStderr := os.Stderr
+	readPipe, writePipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = writePipe
+	helpCode := run([]string{"dashboard", "--help"})
+	invalidCode := run([]string{"dashboard", "--range", "3h"})
+	_ = writePipe.Close()
+	os.Stderr = oldStderr
+	_, _ = io.ReadAll(readPipe)
+	_ = readPipe.Close()
+	if helpCode != 0 || invalidCode != 2 {
+		t.Fatalf("dashboard subcommand codes help=%d invalid=%d", helpCode, invalidCode)
+	}
+}

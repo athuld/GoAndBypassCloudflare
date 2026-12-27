@@ -252,3 +252,48 @@ func TestLiveRequestTracePropagation(t *testing.T) {
 		}
 	}
 }
+
+func TestQuietStatusEndpointsDoNotLogAccessCompletion(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	cfg := DefaultConfig()
+	cfg.Logger = logger
+	cfg.CacheEnabled = false
+	f := &fakeBypass{
+		pool:  PoolStats{Total: 2, Available: 2},
+		cache: CacheStats{CachedEntries: 3, TotalHostnames: 1},
+	}
+	app := NewServer(cfg, f, &fakeMirror{}).Handler()
+
+	for _, path := range []string{"/health", "/browsers", "/cache/stats"} {
+		resp := doReq(app, http.MethodGet, path, nil, nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d", path, resp.StatusCode)
+		}
+	}
+	entries := parseJSONLogs(t, buf.String())
+	for _, entry := range entries {
+		if entry["msg"] == "request completed" {
+			t.Fatalf("successful quiet endpoint logged request completed: %v", entry)
+		}
+	}
+
+	// Real requests still log completion status.
+	resp := doReq(app, http.MethodGet, "/cookies?url=https://example.com", nil, nil)
+	resp.Body.Close()
+	if findLog(parseJSONLogs(t, buf.String()), "request completed", "") == nil {
+		t.Fatalf("normal request completion was not logged:\n%s", buf.String())
+	}
+
+	// Failures on quiet endpoints remain visible.
+	buf.Reset()
+	cfg.AuthToken = "secret"
+	app = NewServer(cfg, f, &fakeMirror{}).Handler()
+	resp = doReq(app, http.MethodGet, "/browsers", nil, nil)
+	resp.Body.Close()
+	completed := findLog(parseJSONLogs(t, buf.String()), "request completed", resp.Header.Get("X-Request-ID"))
+	if completed == nil || completed["status"] != float64(http.StatusUnauthorized) {
+		t.Fatalf("unauthorized quiet endpoint was not logged:\n%s", buf.String())
+	}
+}

@@ -16,6 +16,7 @@ GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github
 - **Fast repeats** — cached clearance cookies, bounded response cache and an HTTP fast path; parked browsers are suspended while idle so repeat requests stay in milliseconds and idle CPU stays near zero.
 - **Reused browser pool** — Camoufox is the default engine. Each request gets an isolated browser context, so concurrent requests and per-request proxies work without restarting the browser. Chromium is available as an explicit override.
 - **Operational controls** — public `/health`, optional `x-auth-token` authentication, minimal human-readable logs with tagged events and secret redaction, OpenAPI/Swagger docs, Docker/Compose and a standalone Go package.
+- **Persistent request dashboard** — a built-in Go TUI that tails privacy-safe request history live, with navigable panels, vim/arrow keys, range filters, pause/refresh, and a persistent Docker named volume.
 
 ## Benchmarks
 
@@ -54,7 +55,7 @@ docker compose up -d
 curl http://localhost:8191/health
 ```
 
-Images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64` from version tags: `:latest`, `:3.0.0`, `:3.0`, `:3` and `:sha-<short-sha>`. Docker Desktop on macOS and Windows runs these same Linux images. The image bundles Camoufox, keeps its Linux font groups and only the runtime libraries needed for headless browsing, and runs as a non-root user on port `8191` (`PORT`). To build from source instead:
+Compose builds the local source tree automatically (`pull_policy: build`), so the container includes the matching CLI and `dashboard` subcommand. Use `docker compose up -d --build` to force a rebuild after code changes. Images are also published to GitHub Container Registry for `linux/amd64` and `linux/arm64` from version tags: `:latest`, `:3.0.0`, `:3.0`, `:3` and `:sha-<short-sha>`; `docker run` can use those prebuilt images directly. Docker Desktop on macOS and Windows runs these same Linux images. The image bundles Camoufox, keeps its Linux font groups and only the runtime libraries needed for headless browsing, and runs as a non-root user on port `8191` (`PORT`). The explicit build override remains available:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
@@ -83,6 +84,29 @@ Mirror a request through a cleared browser session:
 ```bash
 curl http://localhost:8191/api/data -H "x-hostname: example.com"
 ```
+
+### Request dashboard (TUI)
+
+The binary includes a live terminal dashboard (no web UI):
+
+<p align="center">
+  <img src="docs/assets/dashboard.gif" alt="GoAndBypassCloudflare request dashboard TUI" width="100%">
+</p>
+
+```bash
+./goandbypasscloudflare dashboard
+# inside the Compose container:
+docker compose exec goandbypasscloudflare goandbypasscloudflare dashboard
+```
+
+<details>
+<summary><strong>Dashboard details and controls</strong></summary>
+
+The server records request metadata asynchronously to `dashboard-history.jsonl` (CLI default) or `/data/dashboard-history.jsonl` in Docker, persisted by the `dashboard_data` named volume. The TUI tails that file live and shows Overview, Runtime, Activity timeline, Sources, Failure causes, Status codes, Domains, Commands, Recent failures and Recent requests, with bar graphs for success/failure ratios, a timeline chart and inline bars for each grouped table. The Activity timeline uses fixed clock-aligned buckets (15m: 1m, 1h: 5m, 24h: 1h, 7d: 6h, 30d: 1d) and follows the newest bucket in section mode, so labels, bars and table columns stay stable instead of shifting between refreshes. The top bar shows server uptime from `/health`. Every panel has its own accent color, and failures, status codes, methods, cache results and graph bars use semantic colors (green success/hit, yellow warnings/miss, red failures); `NO_COLOR` or `TERM=dumb` disables ANSI colors.
+
+Navigation is two-level: in section mode `h`/`l` or `←`/`→` move left/right and `j`/`k` or `↓`/`↑` move up/down between panels (Tab/Shift+Tab also cycle). `Enter` only enters row mode on panels whose rows have an action: Activity timeline (browse and inspect buckets), Recent failures and Recent requests (browse request rows; `Enter` or a mouse click opens a request-details popup). Other summary panels ignore `Enter`; Runtime opens a runtime-details popup directly (`Enter` or click) showing server status, live uptime, browser pool and per-browser state, cache entry/hostname counts, the cached domain list, history path/error and playback state; `j/k` scrolls it and `Enter`/`Esc` or a click closes it. In row mode `j/k` or `↑`/`↓` move between rows, `g/G` jump to first/last, `Esc` closes the popup first and then exits row mode so section traversal resumes. Request rows and their popup show the sanitized request URL, cache result (`HIT`/`MISS`/`OFF` with source), timestamp, request ID, method, source, command, domain, status, duration, bytes, outcome and severity; `j/k` browse requests while it is open. `1`–`5` switch 15m/1h/24h/7d/30d, `p`/space pause, `r` refreshes and `q`/`Ctrl+C` quits. The help menu stays at the bottom of the screen. History stores timestamp, request ID, method, source/command, sanitized request URL (credentials stripped and sensitive query values redacted), domain hostname, status, cache outcome/source, duration, response bytes and outcome category/severity; headers, cookies, bodies and raw errors are never written. Successful runtime polling of `/health`, `/browsers` and `/cache/stats` is not written to access logs; failures still are.
+
+</details>
 
 ### Local binary
 
@@ -127,7 +151,7 @@ The CloudflareBypassForScraping routes, parameters and response shapes are prese
 | `GET/POST /turnstile` | Solve a Turnstile widget and return a token |
 | `GET /browsers` | Browser pool status |
 | `GET /cache/stats`, `POST /cache/clear` | Cache inspection and clearing |
-| `GET /health` | Public liveness probe: `{"status":"ok"}` |
+| `GET /health` | Public liveness probe: `{"status":"ok","started_at_ms":...,"uptime_seconds":...}` |
 | `GET /openapi.json`, `/docs`, `/redoc` | OpenAPI schema and interactive API docs |
 | `ANY /{path}` with `x-hostname` | Mirror a request through the cleared browser session and browser-matched TLS fingerprint |
 

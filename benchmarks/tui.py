@@ -7,7 +7,6 @@ import statistics
 import sys
 import threading
 import time
-from collections import deque
 
 try:
     import report
@@ -282,15 +281,16 @@ def render_result_tables(result, *, color=True, max_width=120):
 
 
 class Dashboard:
-    """Single-screen live progress display with a final table renderer."""
+    """Single-screen live progress and result display with final table rendering."""
 
-    def __init__(self, stream=None, *, tty=None, color=None, width=None, ticker=True):
+    def __init__(self, stream=None, *, tty=None, color=None, width=None, height=None, ticker=True):
         self.stream = stream or sys.stdout
         self.tty = bool(self.stream.isatty()) if tty is None else tty
         self.color = color_enabled(self.stream) if color is None else color
         if self.color and not self.tty:
             self.color = False
         self.width = width or shutil.get_terminal_size((120, 40)).columns
+        self.height = height or shutil.get_terminal_size((self.width, 40)).lines
         self._ticker_enabled = ticker
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -304,6 +304,8 @@ class Dashboard:
         self._rounds = 1
         self._round = 0
         self._products = []
+        self._product_meta = {}
+        self._sites = []
         self._product = None
         self._product_name = ""
         self._product_index = 0
@@ -318,11 +320,14 @@ class Dashboard:
         self._failed_requests = 0
         self._request = None
         self._idle = None
-        self._recent = deque(maxlen=5)
+        self._rows = []
+        self._idle_rows = []
 
     def configure(self, *, rounds, products, sites, session_products, total_requests):
         self._rounds = rounds
         self._products = list(products)
+        self._product_meta = {product_id: {"name": name} for product_id, name in self._products}
+        self._sites = [dict(site) for site in sites]
         self._site_names = {site["id"]: site["name"] for site in sites}
         self._session_products = set(session_products)
         self._total_requests = total_requests
@@ -416,6 +421,7 @@ class Dashboard:
     def idle_finished(self, idle):
         with self._lock:
             self._idle = None
+            self._idle_rows.append(dict(idle))
             self._stage = f"{self._product_name} ready"
             self._stage_started = time.monotonic()
         self._refresh()
@@ -439,7 +445,6 @@ class Dashboard:
 
     def request_finished(self, row):
         site_name = self._site_names.get(row["site"], row["site"])
-        product_name = dict(self._products).get(row["product"], row["product"])
         with self._lock:
             self._request = None
             self._completed += 1
@@ -447,14 +452,13 @@ class Dashboard:
                 self._verified += 1
             else:
                 self._failed_requests += 1
-            self._recent.append({
-                "verified": bool(row.get("verified")),
-                "product": product_name,
-                "site": site_name,
-                "mode": row.get("mode", "default"),
-                "attempt": row.get("attempt", 1),
-                "clientMs": row.get("clientMs", 0),
-            })
+            stored = dict(row)
+            stored.setdefault("round", self._round or 1)
+            stored.setdefault("mode", "default")
+            stored.setdefault("attempt", 1)
+            stored.setdefault("clientMs", 0)
+            stored.setdefault("verified", False)
+            self._rows.append(stored)
             self._stage = f"Recorded {site_name} result"
             self._stage_started = time.monotonic()
         self._refresh()
@@ -463,7 +467,63 @@ class Dashboard:
         total = int(max(0, time.monotonic() - self._start_time))
         return f"{total // 60:02d}:{total % 60:02d}"
 
-    def _live_lines(self):
+    def _live_result_snapshot(self):
+        return {
+            "products": dict(self._product_meta),
+            "sites": list(self._sites),
+            "requests": list(self._rows),
+            "idle": list(self._idle_rows),
+        }
+
+    def _live_result_lines(self, *, max_lines=None):
+        if max_lines is not None and max_lines <= 0:
+            return []
+        color = self.color
+        table_width = max(24, self.width - 1)
+        heading = paint("Live results", "bold", color)
+        if not self._rows and not self._idle_rows:
+            return [heading, paint("  Waiting for completed results…", "gray", color)]
+        snapshot = self._live_result_snapshot()
+        lines = [heading]
+        overview = summary_rows(snapshot)
+        if overview:
+            lines.append(paint("Overview", "bold", color))
+            lines.extend(render_table(
+                ["Tool", "Verified", "First best/med", "Repeat best/med",
+                 "CPU all/matched", "Peak RAM", "Idle CPU"],
+                overview, {1, 2, 3, 4, 5, 6}, color=color, max_width=table_width,
+            ).splitlines())
+        else:
+            lines.append(paint("  Waiting for completed results…", "gray", color))
+        per_site = [row for row in per_site_compact_rows(snapshot) if row[2] != "0/0"]
+        if per_site:
+            headers = ["Site", "Tool", "Verified", "First best/med", "Repeat best/med", "Best CPU"]
+            budget = None if max_lines is None else max_lines - len(lines)
+            full = render_table(
+                headers, per_site, {2, 3, 4, 5}, color=color, max_width=table_width,
+            ).splitlines()
+            needed = 1 + len(full)
+            if budget is None or budget >= needed:
+                lines.append(paint("Per-site timings", "bold", color))
+                lines.extend(full)
+            elif budget >= 7:
+                # Reserve one line for the note when rows do not all fit.
+                fit_rows = max(1, min(len(per_site), budget - 6))
+                shown = render_table(
+                    headers, per_site[:fit_rows], {2, 3, 4, 5}, color=color, max_width=table_width,
+                ).splitlines()
+                lines.append(paint("Per-site timings", "bold", color))
+                lines.extend(shown)
+                if fit_rows < len(per_site):
+                    lines.append(paint(
+                        f"  … {len(per_site) - fit_rows} more rows; full tables after completion",
+                        "gray", color,
+                    ))
+        if max_lines is not None and len(lines) > max_lines:
+            lines = lines[:max_lines]
+        return lines
+
+    def _live_lines(self, max_height=None):
         color = self.color
         now = time.monotonic()
         spinner = SPINNER[int(now * 10) % len(SPINNER)]
@@ -524,25 +584,17 @@ class Dashboard:
             f"elapsed {self._elapsed()}"
         )
         lines.append("")
-        lines.append(paint("Recent", "bold", color))
-        if self._recent:
-            for entry in self._recent:
-                mark = paint("✓", "green", color) if entry["verified"] else paint("✗", "red", color)
-                mode = "" if entry["mode"] == "default" else f" [{entry['mode']}]"
-                lines.append(
-                    f"  {mark}  {entry['product']}  ·  {entry['site']}{mode}  ·  "
-                    f"attempt {entry['attempt']}  ·  {report.fmt_duration(entry['clientMs'])}"
-                )
-        else:
-            lines.append(paint("  Waiting for results…", "gray", color))
+        remaining = None if max_height is None else max_height - len(lines)
+        if remaining is None or remaining > 0:
+            lines.extend(self._live_result_lines(max_lines=remaining))
         return lines
 
     def _draw_live_locked(self):
-        height = shutil.get_terminal_size((self.width, 40)).lines
         width = max(20, self.width - 1)
-        lines = [clip_ansi(line, width) for line in self._live_lines()]
-        if height > 0:
-            lines = lines[: max(1, height - 1)]
+        max_lines = max(1, self.height - 1) if self.height > 0 else None
+        lines = [clip_ansi(line, width) for line in self._live_lines(max_height=max_lines)]
+        if self.height > 0:
+            lines = lines[: max(1, self.height - 1)]
         frame = HOME + "".join(CLEAR_LINE + line + "\n" for line in lines) + CLEAR_TO_END
         self._safe_write(frame)
 

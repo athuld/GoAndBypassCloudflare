@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,6 +16,7 @@ import (
 // CacheEntry is the on-disk shape of a cached Cloudflare clearance.
 type CacheEntry struct {
 	Key           string            `json:"key"`
+	Hostname      string            `json:"hostname,omitempty"`
 	Cookies       map[string]string `json:"cookies"`
 	UserAgent     string            `json:"user_agent"`
 	Timestamp     string            `json:"timestamp"`
@@ -208,8 +211,23 @@ func (c *CookieCache) Set(key string, cookies map[string]string, userAgent strin
 	c.SetDetailed(key, cookies, userAgent, ttl, exitIP, nil, nil)
 }
 
+// SetWithHostname stores cookies under key and records the target hostname
+// so /cache/stats can report real cached domains instead of hashed keys.
+func (c *CookieCache) SetWithHostname(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string) {
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, nil, nil)
+}
+
 // SetDetailed also stores browser cookie metadata for fast-path responses.
 func (c *CookieCache) SetDetailed(key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
+	c.setDetailed("", key, cookies, userAgent, ttl, exitIP, details, all)
+}
+
+// SetDetailedForHostname stores browser cookie metadata and the target hostname.
+func (c *CookieCache) SetDetailedForHostname(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, details, all)
+}
+
+func (c *CookieCache) setDetailed(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
 	if c == nil || !c.enabled {
 		return
 	}
@@ -221,7 +239,7 @@ func (c *CookieCache) SetDetailed(key string, cookies map[string]string, userAge
 	for k, v := range cookies {
 		cp[k] = v
 	}
-	e := &CacheEntry{Key: key, Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
+	e := &CacheEntry{Key: key, Hostname: strings.ToLower(strings.TrimSpace(hostname)), Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
 		Timestamp: pyISOTime(now), ExpiresAt: pyISOTime(now.Add(ttl)), created: now, expires: now.Add(ttl)}
 	if len(details) > 0 {
 		e.CookieDetails = append([]CookieInfo(nil), details...)
@@ -288,7 +306,8 @@ func (c *CookieCache) Len() int {
 	return len(c.entries)
 }
 
-// Stats reports active entry count and the raw cache keys. It is safe on a nil cache.
+// Stats reports active entry count and cached hostnames. Older entries without
+// a stored hostname fall back to their cache key. It is safe on a nil cache.
 func (c *CookieCache) Stats() CacheStats {
 	if c == nil {
 		return CacheStats{Hostnames: []string{}}
@@ -297,11 +316,16 @@ func (c *CookieCache) Stats() CacheStats {
 	defer c.mu.Unlock()
 	st := CacheStats{CachedEntries: 0, TotalHostnames: len(c.entries), Hostnames: make([]string, 0, len(c.entries))}
 	for k, e := range c.entries {
-		st.Hostnames = append(st.Hostnames, k)
+		hostname := strings.TrimSpace(e.Hostname)
+		if hostname == "" {
+			hostname = k
+		}
+		st.Hostnames = append(st.Hostnames, hostname)
 		if !e.IsExpired() {
 			st.CachedEntries++
 		}
 	}
+	sort.Strings(st.Hostnames)
 	return st
 }
 

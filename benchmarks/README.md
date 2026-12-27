@@ -97,9 +97,11 @@ missing reference images automatically using pinned multi-architecture OCI index
 runs two rounds of the three-site workload with named sessions for GoAndBypassCloudflare, TRAWL
 and FlareSolverr. While it runs it shows a live single-screen terminal dashboard with the
 current service, round, target, request attempt, elapsed time and progress bars for the overall
-campaign, service and target. Raw JSON records are no longer printed to the screen.
+campaign, service and target, plus live Overview and Per-site timings result tables that update
+as each request finishes. Raw JSON records are no longer printed to the screen.
 
-After completion the runner prints formatted terminal tables and publishes:
+After completion the runner clears the live dashboard, prints the full formatted terminal tables
+(Overview, Per-site timings, Idle resources and image identities), and publishes:
 
 - `benchmarks/results/latest.json` — numeric dataset, verification results and image metadata
 - `benchmarks/RESULTS.md` — regenerated Markdown report

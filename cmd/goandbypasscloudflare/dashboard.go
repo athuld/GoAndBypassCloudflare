@@ -63,7 +63,7 @@ func defaultDashboardCLIConfig() dashboardCLIConfig {
 		ServerURL:   serverURL,
 		AuthToken:   os.Getenv("CF_AUTH_TOKEN"),
 		RangeIndex:  rangeIndex,
-		Refresh:     750 * time.Millisecond,
+		Refresh:     time.Second,
 	}
 }
 
@@ -310,7 +310,7 @@ func newDashboardModel(opts dashboardCLIConfig) *dashboardModel {
 		opts.RangeIndex = 1
 	}
 	if opts.Refresh <= 0 {
-		opts.Refresh = 750 * time.Millisecond
+		opts.Refresh = time.Second
 	}
 	m := &dashboardModel{
 		opts:            opts,
@@ -512,7 +512,7 @@ func (m *dashboardModel) Init() tea.Cmd {
 func (m *dashboardModel) tickCmd() tea.Cmd {
 	interval := m.refreshInterval
 	if interval <= 0 {
-		interval = 750 * time.Millisecond
+		interval = time.Second
 	}
 	return tea.Tick(interval, func(t time.Time) tea.Msg { return dashboardTickMsg(t) })
 }

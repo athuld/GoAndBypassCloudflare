@@ -110,7 +110,7 @@ func TestParseDashboardArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.HistoryFile != "/tmp/env-history.jsonl" || cfg.ServerURL != "http://127.0.0.1:9999" ||
-		cfg.RangeIndex != 3 || cfg.AuthToken != "env-token" || cfg.Refresh != 750*time.Millisecond {
+		cfg.RangeIndex != 3 || cfg.AuthToken != "env-token" || cfg.Refresh != time.Second {
 		t.Fatalf("environment defaults = %+v", cfg)
 	}
 

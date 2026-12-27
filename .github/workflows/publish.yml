@@ -92,7 +92,7 @@ jobs:
             -e CF_BROWSERS=1 "$TEST_IMAGE" >/dev/null
           ready=0
           for _ in $(seq 1 60); do
-            if curl -fsS --max-time 2 http://127.0.0.1:8191/health > /tmp/health.json; then
+            if curl -fsS --max-time 2 http://127.0.0.1:8191/health > /tmp/health.json 2>/dev/null; then
               ready=1
               break
             fi
@@ -110,7 +110,9 @@ jobs:
           health = json.load(open("/tmp/health.json"))
           index = json.load(open("/tmp/index.json"))
           v1 = json.load(open("/tmp/v1.json"))
-          assert health == {"status": "ok"}, health
+          assert health.get("status") == "ok", health
+          assert isinstance(health.get("started_at_ms"), int) and health["started_at_ms"] > 0, health
+          assert isinstance(health.get("uptime_seconds"), int) and health["uptime_seconds"] >= 0, health
           assert index.get("msg") == "FlareSolverr is ready!", index
           assert v1.get("status") == "ok" and v1.get("sessions") == [], v1
           print("Smoke OK:", index["version"])

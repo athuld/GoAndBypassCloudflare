@@ -42,6 +42,7 @@ Best values are verified minima from the recorded sample. Idle resources were sa
 ```bash
 docker run -d --name goandbypasscloudflare \
   -p 8191:8191 --shm-size=2g \
+  -v goandbypasscloudflare_data:/data \
   ghcr.io/athuld/goandbypasscloudflare:latest
 curl http://localhost:8191/health
 ```
@@ -97,6 +98,8 @@ The binary includes a live terminal dashboard (no web UI):
 ./goandbypasscloudflare dashboard
 # inside the Compose container:
 docker compose exec goandbypasscloudflare goandbypasscloudflare dashboard
+# inside a `docker run` container (history is at /data/dashboard-history.jsonl):
+docker exec -it goandbypasscloudflare goandbypasscloudflare dashboard
 ```
 
 <details>

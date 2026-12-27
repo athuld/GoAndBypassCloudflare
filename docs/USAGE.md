@@ -7,7 +7,9 @@ GoAndBypassCloudflare provides an HTTP API for solving Cloudflare challenges, co
 ### Docker (prebuilt image)
 
 ```bash
-docker run --rm -p 8191:8191 --shm-size=2g ghcr.io/athuld/goandbypasscloudflare:latest
+docker run -d --name goandbypasscloudflare -p 8191:8191 --shm-size=2g \
+  -v goandbypasscloudflare_data:/data \
+  ghcr.io/athuld/goandbypasscloudflare:latest
 ```
 
 The published image targets `linux/amd64` and `linux/arm64`; Docker Desktop runs it on macOS and Windows as a Linux container.
@@ -186,6 +188,8 @@ The binary includes a live Go TUI dashboard for analysing solver traffic; there 
 ./goandbypasscloudflare dashboard --history-file dashboard-history.jsonl
 # inside Compose (server writes /data/dashboard-history.jsonl):
 docker compose exec goandbypasscloudflare goandbypasscloudflare dashboard
+# inside a `docker run` container:
+docker exec -it goandbypasscloudflare goandbypasscloudflare dashboard
 ```
 
 The dashboard reads Overview, Runtime, Activity timeline, Sources, Failure causes, Status codes, Domains, Commands, Recent failures and Recent requests. It includes ratio bars in Overview/Runtime, a vertical success/failure timeline chart, and an inline Graph bar column in grouped tables. The Activity timeline uses fixed clock-aligned buckets for each range (15m: 1m, 1h: 5m, 24h: 1h, 7d: 6h, 30d: 1d) and tracks the newest bucket in section mode, so labels, bars and table column widths stay stable between refreshes; only entering row mode on the timeline pauses bucket tracking for manual browsing. The top bar shows server uptime from `/health`. Each section has a distinct accent color on its border, title and labels; failures and 4xx/5xx statuses are red, cache misses and warnings yellow, cache hits and success green, and methods/domains/commands have their own section-aware colors. Set `NO_COLOR=1` or `TERM=dumb` to disable ANSI color output. Runtime stats are fetched from the HTTP server when reachable (`--url`, default `http://127.0.0.1:8191`; pass `--auth-token` or set `CF_AUTH_TOKEN` if authentication is enabled).

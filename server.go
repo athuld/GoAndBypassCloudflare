@@ -63,6 +63,7 @@ type Server struct {
 	openapi      []byte
 	flares       *flareStore
 	ssrfAllow    []netip.Prefix
+	dashboard    *DashboardRecorder
 }
 
 // NewServer creates an HTTP server around the supplied backends.
@@ -78,6 +79,7 @@ func NewServer(cfg Config, bypasser BypassService, mirror MirrorService) *Server
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = ""
 	}
+	s.dashboard = newServerDashboardRecorder(cfg, s.logger)
 	s.buildApp()
 	return s
 }
@@ -142,6 +144,9 @@ func (s *Server) cleanup() {
 	if s.bypasser != nil && s.ownsBypasser {
 		s.bypasser.Cleanup()
 	}
+	if s.dashboard != nil {
+		_ = s.dashboard.Close()
+	}
 }
 
 // Start runs a complete GoAndBypassCloudflare HTTP server until ctx is cancelled.
@@ -178,6 +183,18 @@ func setRequestLogMeta(c *fiber.Ctx, cmd, rawURL string) {
 	c.Locals(requestLogMetaKey, meta)
 }
 
+func quietAccessStatusLog(path string, status int, err error) bool {
+	if status >= http.StatusBadRequest || err != nil {
+		return false
+	}
+	switch path {
+	case "/health", "/browsers", "/cache/stats":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	start := time.Now()
 	traceID := normalizeTraceID(string(c.Request().Header.Peek("X-Request-ID")))
@@ -203,6 +220,7 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	s.log(ctx, slog.LevelDebug, "request started", startAttrs...)
 
 	err := c.Next()
+	elapsed := time.Since(start)
 	status := c.Response().StatusCode()
 	if err != nil {
 		status = http.StatusInternalServerError
@@ -216,7 +234,7 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 		"path", path,
 		"query", query,
 		"status", status,
-		"duration_ms", time.Since(start).Milliseconds(),
+		"duration_ms", elapsed.Milliseconds(),
 		"ip", ip,
 		"response_bytes", len(c.Response().Body()),
 	}
@@ -244,9 +262,10 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	case status >= 400:
 		level = slog.LevelWarn
 	}
-	if !(path == "/health" && status < 400 && err == nil) {
+	if !quietAccessStatusLog(path, status, err) {
 		s.log(ctx, level, "request completed", attrs...)
 	}
+	s.recordDashboardRequest(c, start, traceID, method, path, targetHost, status, elapsed)
 	return err
 }
 
@@ -344,6 +363,9 @@ func headerValue(c *fiber.Ctx, name string) string {
 }
 
 func detail(c *fiber.Ctx, status int, message string) error {
+	if message == msgCloudflareBlocked {
+		setDashboardOutcome(c, DashboardCategoryBlocked)
+	}
 	return c.Status(status).JSON(ErrorResponse{Detail: message})
 }
 

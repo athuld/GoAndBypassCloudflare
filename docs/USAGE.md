@@ -14,8 +14,10 @@ The published image targets `linux/amd64` and `linux/arm64`; Docker Desktop runs
 
 ### Docker Compose
 
+`docker compose up -d` builds the local source tree automatically (Compose uses `pull_policy: build`), so the container matches the checked-out code. Rebuild explicitly after changes with:
+
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
 ### Build from source (Docker)
@@ -175,6 +177,22 @@ Request fields follow FlareSolverr: `cmd`, `url`, `postData`, `cookies` (list of
 Both `/` and `/v1` mirror to a target host when `x-hostname` is present, matching the catch-all mirroring behavior.
 
 For Prowlarr configuration, tags, Docker networking and troubleshooting, see [PROWLARR.md](PROWLARR.md).
+
+## Request dashboard (TUI)
+
+The binary includes a live Go TUI dashboard for analysing solver traffic; there is no web dashboard. Run it against the server history file:
+
+```bash
+./goandbypasscloudflare dashboard --history-file dashboard-history.jsonl
+# inside Compose (server writes /data/dashboard-history.jsonl):
+docker compose exec goandbypasscloudflare goandbypasscloudflare dashboard
+```
+
+The dashboard reads Overview, Runtime, Activity timeline, Sources, Failure causes, Status codes, Domains, Commands, Recent failures and Recent requests. It includes ratio bars in Overview/Runtime, a vertical success/failure timeline chart, and an inline Graph bar column in grouped tables. Each section has a distinct accent color on its border, title and labels; failures and 4xx/5xx statuses are red, warnings yellow, success green, and methods/domains/commands have their own section-aware colors. Set `NO_COLOR=1` or `TERM=dumb` to disable ANSI color output. Runtime stats are fetched from the HTTP server when reachable (`--url`, default `http://127.0.0.1:8191`; pass `--auth-token` or set `CF_AUTH_TOKEN` if authentication is enabled).
+
+Keys: `h`/`l` or `←`/`→` move left/right between sections, and `j`/`k` or `↓`/`↑` move up/down between sections (`Tab`/`Shift+Tab` cycle linearly). `Enter` enters row mode only on panels with row actions: Activity timeline (bucket highlight/detail), Recent failures and Recent requests. Summary panels ignore `Enter`. In row mode `j`/`k` or `↑`/`↓` move rows, `g`/`G` jump to first/last, and `Esc` exits row mode back to section traversal. On Recent failures/Recent requests rows, `Enter` or a mouse click opens a centered request-details popup showing the stored safe metadata (timestamp, request ID, method, source, command, domain, status, duration, bytes, outcome and severity); while open `j`/`k` browse requests and `Enter`/`Esc` closes it, then a second `Esc` exits row mode. `1`–`5` select 15m/1h/24h/7d/30d, `p` or space pause/resume, `r` refresh, `q`/`Ctrl+C` quit. The help menu is always shown at the bottom of the screen. Updates are live as new history events arrive.
+
+The history file only contains safe metadata: timestamp, request ID, method, source/command, target domain hostname, status, duration, response bytes and failure category. Paths, query strings, headers, cookies, request/response bodies and raw errors are never stored. Recording happens on a nonblocking buffered writer so solver requests are unaffected; health, CORS preflight, cache/browser and docs endpoints are excluded. Successful `/health`, `/browsers` and `/cache/stats` polling responses are also omitted from access logs so runtime refreshes do not flood the scraper logs; failed or non-2xx responses still log. In Docker Compose the named volume `dashboard_data` is mounted at `/data`, so history survives container recreation.
 
 ## Cache and pool
 

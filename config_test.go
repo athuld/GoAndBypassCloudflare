@@ -65,6 +65,10 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	t.Setenv("CF_AUTH_TOKEN", "secret-token")
 	t.Setenv("CF_LOG_LEVEL", "debug")
 	t.Setenv("CF_TLS_PROFILE", "chrome-latest")
+	t.Setenv("CF_DASHBOARD_HISTORY_FILE", "/data/dashboard.jsonl")
+	t.Setenv("CF_DASHBOARD_HISTORY_MAX_BYTES", "1048576")
+	t.Setenv("CF_DASHBOARD_HISTORY_RETENTION_HOURS", "48")
+	t.Setenv("CF_DASHBOARD_HISTORY_MAX_EVENTS", "1234")
 	cfg := DefaultConfig()
 	if cfg.CacheEnabled || cfg.CookieTTL != 750*time.Second || !cfg.IPCheckEnabled || cfg.IPCheckURL != "https://ip.example.test" {
 		t.Fatalf("cache/ip config overrides not applied: %+v", cfg)
@@ -86,6 +90,22 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	}
 	if cfg.AuthToken != "secret-token" || cfg.LogLevel != "debug" || cfg.TLSProfile != "chrome-latest" || !cfg.Headless {
 		t.Fatalf("misc overrides not applied: %+v", cfg)
+	}
+	if cfg.DashboardHistoryFile != "/data/dashboard.jsonl" || cfg.DashboardHistoryMaxBytes != 1048576 ||
+		cfg.DashboardHistoryRetention != 48*time.Hour || cfg.DashboardHistoryMaxEvents != 1234 {
+		t.Fatalf("dashboard history overrides not applied: %+v", cfg)
+	}
+}
+
+func TestDefaultConfigDashboardHistoryDefaults(t *testing.T) {
+	t.Setenv("CF_DASHBOARD_HISTORY_FILE", "")
+	t.Setenv("CF_DASHBOARD_HISTORY_MAX_BYTES", "")
+	t.Setenv("CF_DASHBOARD_HISTORY_RETENTION_HOURS", "")
+	t.Setenv("CF_DASHBOARD_HISTORY_MAX_EVENTS", "")
+	cfg := DefaultConfig()
+	if cfg.DashboardHistoryFile != "" || cfg.DashboardHistoryMaxBytes != DefaultDashboardHistoryMaxBytes ||
+		cfg.DashboardHistoryRetention != DefaultDashboardHistoryRetention || cfg.DashboardHistoryMaxEvents != DefaultDashboardHistoryMaxEvents {
+		t.Fatalf("dashboard history defaults not applied: %+v", cfg)
 	}
 }
 

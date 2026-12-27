@@ -48,44 +48,53 @@ type Config struct {
 	Logger                *slog.Logger
 	TLSProfile            string
 	SSRFAllowCIDRs        []string
+	// DashboardHistoryFile enables the persistent JSONL request history when non-empty.
+	DashboardHistoryFile      string
+	DashboardHistoryMaxBytes  int64
+	DashboardHistoryRetention time.Duration
+	DashboardHistoryMaxEvents int
 }
 
 // DefaultConfig reads CF_* environment variables and applies defaults.
 func DefaultConfig() Config {
 	return Config{
-		CacheEnabled:          envBool("CF_CACHE_ENABLED", true),
-		CacheFile:             DEFAULT_CACHE_FILE,
-		CookieTTL:             time.Duration(envFloat("CF_COOKIE_TTL_MINUTES", 29) * float64(time.Minute)),
-		IPCheckEnabled:        envBool("CF_IP_CHECK_ENABLED", false),
-		IPCheckURL:            envStr("CF_IP_CHECK_URL", "https://api.ipify.org"),
-		IPCheckTimeout:        time.Duration(envFloat("CF_IP_CHECK_TIMEOUT", 10) * float64(time.Second)),
-		ChallengeTimeout:      time.Duration(envFloat("CF_CHALLENGE_TIMEOUT", 30) * float64(time.Second)),
-		ChallengePoll:         time.Duration(envFloat("CHALLENGE_POLL_SECONDS", 0.1) * float64(time.Second)),
-		TurnstileTimeout:      time.Duration(envFloat("CF_TURNSTILE_TIMEOUT", 30) * float64(time.Second)),
-		TurnstilePoll:         time.Duration(envFloat("CF_TURNSTILE_POLL", 0.2) * float64(time.Second)),
-		ClickCooldown:         time.Duration(CLICK_COOLDOWN_SECONDS * float64(time.Second)),
-		HTMLSettlePoll:        time.Duration(envFloat("CF_HTML_SETTLE_POLL", 0.1) * float64(time.Second)),
-		HTMLSettleRounds:      envInt("CF_HTML_SETTLE_STABLE_ROUNDS", 2),
-		HTMLSettleMax:         time.Duration(envFloat("CF_HTML_SETTLE_MAX", 1.2) * float64(time.Second)),
-		JobTimeout:            time.Duration(envFloat("CF_JOB_TIMEOUT", 120) * float64(time.Second)),
-		BrowserCount:          envInt("CF_BROWSERS", 3),
-		Headless:              true,
-		BrowserPath:           envStr("CF_BROWSER_PATH", ""),
-		BrowserNoSandbox:      envBool("CF_BROWSER_NO_SANDBOX", false),
-		BrowserMaxJobs:        envInt("CF_BROWSER_MAX_JOBS", 200),
-		BrowserStartupTimeout: time.Duration(envFloat("CF_BROWSER_STARTUP_TIMEOUT", 45) * float64(time.Second)),
-		FetchMaxBytes:         int64(envFloat("CF_FETCH_MAX_BYTES", 52428800)),
-		MirrorFollowRedirects: envBool("CF_MIRROR_FOLLOW_REDIRECTS", true),
-		MirrorMaxRetries:      envInt("CF_MIRROR_MAX_RETRIES", 2),
-		MirrorRetryDelay:      time.Duration(envFloat("CF_MIRROR_RETRY_DELAY", 0.5) * float64(time.Second)),
-		MaxSessions:           envInt("CF_MAX_SESSIONS", 128),
-		Locale:                envStr("CF_LOCALE", "en-US"),
-		AuthToken:             os.Getenv("CF_AUTH_TOKEN"),
-		MirrorTimeout:         30 * time.Second,
-		DownloadTimeout:       60 * time.Second,
-		LogLevel:              envStr("CF_LOG_LEVEL", "info"),
-		TLSProfile:            envStr("CF_TLS_PROFILE", ""),
-		SSRFAllowCIDRs:        envList("CF_SSRF_ALLOW_CIDRS"),
+		CacheEnabled:              envBool("CF_CACHE_ENABLED", true),
+		CacheFile:                 DEFAULT_CACHE_FILE,
+		CookieTTL:                 time.Duration(envFloat("CF_COOKIE_TTL_MINUTES", 29) * float64(time.Minute)),
+		IPCheckEnabled:            envBool("CF_IP_CHECK_ENABLED", false),
+		IPCheckURL:                envStr("CF_IP_CHECK_URL", "https://api.ipify.org"),
+		IPCheckTimeout:            time.Duration(envFloat("CF_IP_CHECK_TIMEOUT", 10) * float64(time.Second)),
+		ChallengeTimeout:          time.Duration(envFloat("CF_CHALLENGE_TIMEOUT", 30) * float64(time.Second)),
+		ChallengePoll:             time.Duration(envFloat("CHALLENGE_POLL_SECONDS", 0.1) * float64(time.Second)),
+		TurnstileTimeout:          time.Duration(envFloat("CF_TURNSTILE_TIMEOUT", 30) * float64(time.Second)),
+		TurnstilePoll:             time.Duration(envFloat("CF_TURNSTILE_POLL", 0.2) * float64(time.Second)),
+		ClickCooldown:             time.Duration(CLICK_COOLDOWN_SECONDS * float64(time.Second)),
+		HTMLSettlePoll:            time.Duration(envFloat("CF_HTML_SETTLE_POLL", 0.1) * float64(time.Second)),
+		HTMLSettleRounds:          envInt("CF_HTML_SETTLE_STABLE_ROUNDS", 2),
+		HTMLSettleMax:             time.Duration(envFloat("CF_HTML_SETTLE_MAX", 1.2) * float64(time.Second)),
+		JobTimeout:                time.Duration(envFloat("CF_JOB_TIMEOUT", 120) * float64(time.Second)),
+		BrowserCount:              envInt("CF_BROWSERS", 3),
+		Headless:                  true,
+		BrowserPath:               envStr("CF_BROWSER_PATH", ""),
+		BrowserNoSandbox:          envBool("CF_BROWSER_NO_SANDBOX", false),
+		BrowserMaxJobs:            envInt("CF_BROWSER_MAX_JOBS", 200),
+		BrowserStartupTimeout:     time.Duration(envFloat("CF_BROWSER_STARTUP_TIMEOUT", 45) * float64(time.Second)),
+		FetchMaxBytes:             int64(envFloat("CF_FETCH_MAX_BYTES", 52428800)),
+		MirrorFollowRedirects:     envBool("CF_MIRROR_FOLLOW_REDIRECTS", true),
+		MirrorMaxRetries:          envInt("CF_MIRROR_MAX_RETRIES", 2),
+		MirrorRetryDelay:          time.Duration(envFloat("CF_MIRROR_RETRY_DELAY", 0.5) * float64(time.Second)),
+		MaxSessions:               envInt("CF_MAX_SESSIONS", 128),
+		Locale:                    envStr("CF_LOCALE", "en-US"),
+		AuthToken:                 os.Getenv("CF_AUTH_TOKEN"),
+		MirrorTimeout:             30 * time.Second,
+		DownloadTimeout:           60 * time.Second,
+		LogLevel:                  envStr("CF_LOG_LEVEL", "info"),
+		TLSProfile:                envStr("CF_TLS_PROFILE", ""),
+		SSRFAllowCIDRs:            envList("CF_SSRF_ALLOW_CIDRS"),
+		DashboardHistoryFile:      envStr("CF_DASHBOARD_HISTORY_FILE", ""),
+		DashboardHistoryMaxBytes:  int64(envFloat("CF_DASHBOARD_HISTORY_MAX_BYTES", float64(DefaultDashboardHistoryMaxBytes))),
+		DashboardHistoryRetention: time.Duration(envFloat("CF_DASHBOARD_HISTORY_RETENTION_HOURS", DefaultDashboardHistoryRetention.Hours()) * float64(time.Hour)),
+		DashboardHistoryMaxEvents: envInt("CF_DASHBOARD_HISTORY_MAX_EVENTS", DefaultDashboardHistoryMaxEvents),
 	}
 }
 

@@ -203,6 +203,12 @@ func writeFlareSuccess(c *fiber.Ctx, start time.Time, message string, session *s
 }
 
 func writeFlareError(c *fiber.Ctx, start time.Time, message string) error {
+	switch {
+	case strings.Contains(message, "Cloudflare has blocked this request"):
+		setDashboardOutcome(c, DashboardCategoryBlocked)
+	case strings.Contains(message, "Timeout after"):
+		setDashboardOutcome(c, DashboardCategoryTimeout)
+	}
 	return c.Status(fiber.StatusInternalServerError).JSON(FlareResponse{
 		Status:         "error",
 		Message:        "Error: " + message,

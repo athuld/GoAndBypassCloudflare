@@ -1,6 +1,9 @@
 services:
   goandbypasscloudflare:
     image: ghcr.io/athuld/goandbypasscloudflare:latest
+    build:
+      context: .
+    pull_policy: build
     container_name: goandbypasscloudflare
     ports:
       - "8191:8191"
@@ -9,6 +12,9 @@ services:
       # - CF_AUTH_TOKEN=change-me  # require x-auth-token on every request
       - CF_CACHE_ENABLED=${CF_CACHE_ENABLED:-true}  # set false to disable caching
       - CF_BROWSERS=3  # each headless Camoufox takes ~350-500 MB; raise the memory limit with this
+      - CF_DASHBOARD_HISTORY_FILE=/data/dashboard-history.jsonl
+    volumes:
+      - dashboard_data:/data
     deploy:
       resources:
         limits:
@@ -21,3 +27,6 @@ services:
       timeout: 5s
       start_period: 60s
     restart: unless-stopped
+
+volumes:
+  dashboard_data:

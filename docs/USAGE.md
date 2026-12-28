@@ -243,6 +243,36 @@ Default logs are minimal human-readable lines on stderr: one line per request co
 
 `/openapi.json`, `/docs` (Swagger UI) and `/redoc` are served by the Go binary and protected by `CF_AUTH_TOKEN` like every other route.
 
+## MCP server — `POST /mcp`
+
+The same server is a Model Context Protocol endpoint (Streamable HTTP, JSON-RPC 2.0, stateless). It is enabled by default and protected by `CF_AUTH_TOKEN` when configured. Disable it with `--mcp=false` or `CF_MCP_ENABLED=false`.
+
+Supported JSON-RPC methods: `initialize`, `ping`, `tools/list`, `tools/call` and the `notifications/initialized` / `notifications/cancelled` notifications. `POST` accepts a single JSON-RPC message or a batch array (notifications are acknowledged with `202` and no body); `GET /mcp` returns `405` with `Allow: POST`; `x-hostname` mirrors like other routes.
+
+Tools: `health`, `get_cookies`, `get_html`, `fetch`, `solve_turnstile`, `mirror_request`, `flare_request`, `cache_stats`, `cache_clear` and `browsers`. Tool failures are returned as MCP tool results with `isError: true` and the same detail messages as the HTTP endpoints (for example `Cloudflare has blocked this request...`). `flare_request` accepts the normal FlareSolverr `/v1` payload fields and returns the `/v1` response shape.
+
+Example MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "goandbypasscloudflare": {
+      "type": "http",
+      "url": "http://localhost:8191/mcp",
+      "headers": { "x-auth-token": "your-token" }
+    }
+  }
+}
+```
+
+Example tool call:
+
+```bash
+curl -X POST http://localhost:8191/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_html","arguments":{"url":"https://example.com"}}}'
+```
+
 ## Using the Go package
 
 ```go

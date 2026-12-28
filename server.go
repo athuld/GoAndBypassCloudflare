@@ -264,10 +264,12 @@ func (s *Server) traceMiddleware(c *fiber.Ctx) error {
 	case status >= 400:
 		level = slog.LevelWarn
 	}
-	if !quietAccessStatusLog(path, status, err) {
-		s.log(ctx, level, "request completed", attrs...)
+	if internal := hasHeader(c, mcpInternalHeader); !internal {
+		if !quietAccessStatusLog(path, status, err) {
+			s.log(ctx, level, "request completed", attrs...)
+		}
+		s.recordDashboardRequest(c, start, traceID, method, path, targetHost, status, elapsed)
 	}
-	s.recordDashboardRequest(c, start, traceID, method, path, targetHost, status, elapsed)
 	return err
 }
 
@@ -301,6 +303,10 @@ func (s *Server) buildApp() {
 	s.app.Get("/browsers", s.handleBrowsers)
 	s.app.Get("/turnstile", s.handleTurnstileGet)
 	s.app.Post("/turnstile", s.handleTurnstilePost)
+	if s.cfg.MCPEnabled {
+		s.app.Get("/mcp", s.handleMCPGet)
+		s.app.Post("/mcp", s.handleMCP)
+	}
 	s.app.Get("/openapi.json", s.handleOpenAPI)
 	s.app.Get("/docs", s.handleDocs)
 	s.app.Get("/redoc", s.handleRedoc)
@@ -994,6 +1000,19 @@ func buildOpenAPI() []byte {
 		"summary": "Browsers", "operationId": "browsers_browsers_get",
 		"responses": fiber.Map{"200": okJSON["200"], "500": errResp("500")["500"]},
 	}}
+	paths["/mcp"] = fiber.Map{
+		"get": fiber.Map{
+			"summary": "MCP server info", "operationId": "mcp_get_mcp_get",
+			"description": "Stateless MCP server; only POST JSON-RPC messages are accepted. GET returns 405 with Allow: POST.",
+			"responses":   fiber.Map{"405": errResp("405")["405"]},
+		},
+		"post": fiber.Map{
+			"summary": "MCP JSON-RPC endpoint", "operationId": "mcp_post_mcp_post",
+			"description": "Model Context Protocol (Streamable HTTP, JSON-RPC 2.0) endpoint exposing GoAndBypassCloudflare operations as tools.",
+			"requestBody": fiber.Map{"required": true, "content": fiber.Map{"application/json": fiber.Map{"schema": fiber.Map{"type": "object"}}}},
+			"responses":   fiber.Map{"200": okJSON["200"], "202": fiber.Map{"description": "Notification accepted"}, "400": errResp("400")["400"], "500": errResp("500")["500"]},
+		},
+	}
 	catchAll := fiber.Map{}
 	for _, method := range []string{"get", "post", "put", "delete", "patch", "head", "options"} {
 		catchAll[method] = fiber.Map{

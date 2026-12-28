@@ -35,6 +35,14 @@ Caching is enabled by default. Set `CF_CACHE_ENABLED=false` (or `--enable-cache=
 
 The cache key is `md5(hostname + "\x00" + proxy)`. A cached result that was solved through a detected Cloudflare challenge is only trusted when it contains a non-empty `cf_clearance` cookie. Only 2xx responses are cached: Cloudflare 521/origin error pages, other non-2xx responses and hard-block pages are not stored, and detecting one clears stale cookie/response cache entries for that URL. The cache file is written atomically via a temporary file, `fsync` and rename; write failures are logged and never fail a request.
 
+## MCP server
+
+The MCP endpoint at `/mcp` is a stateless Model Context Protocol (Streamable HTTP, JSON-RPC 2.0) server exposing the solver operations as tools: `health`, `get_cookies`, `get_html`, `fetch`, `solve_turnstile`, `mirror_request`, `flare_request`, `cache_stats`, `cache_clear` and `browsers`. It is protected by `CF_AUTH_TOKEN` like every other route except `/health`; MCP clients should send `x-auth-token`. Internal `/v1` calls made by `flare_request` reuse the normal validation/session/response path without producing duplicate access logs or dashboard history events.
+
+| Variable | Default | Description |
+|---|---|---|
+| `CF_MCP_ENABLED` | `true` | Expose the MCP JSON-RPC endpoint at `/mcp`. Same as `--mcp`; set `false` to disable. |
+
 ## Dashboard history
 
 The built-in Go TUI dashboard reads an append-only JSONL request history. Recording is asynchronous and nonblocking on the request path. Stored metadata is timestamp, request ID, method, source/command, sanitized request URL (credentials stripped and sensitive query values redacted), target domain hostname, status, cache status/source (`hit`, `miss`, `disabled`), duration, response bytes, outcome category and severity; headers, cookies, request/response bodies and raw error strings are never written. Health checks, CORS preflight and internal cache/browser/docs endpoints are excluded. Recorder buffers drop events when full instead of slowing requests; history is compacted on shutdown and when the byte limit is exceeded. Activity timeline buckets are fixed and clock-aligned (15m→1m buckets, 1h→5m, 24h→1h, 7d→6h, 30d→1d) and table column widths/nice-axis graphs stay deterministic so live refreshes do not jitter.

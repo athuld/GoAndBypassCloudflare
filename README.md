@@ -17,6 +17,7 @@ GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github
 - **Reused browser pool** — Camoufox is the default engine. Each request gets an isolated browser context, so concurrent requests and per-request proxies work without restarting the browser. Chromium is available as an explicit override.
 - **Operational controls** — public `/health`, optional `x-auth-token` authentication, minimal human-readable logs with tagged events and secret redaction, OpenAPI/Swagger docs, Docker/Compose and a standalone Go package.
 - **Persistent request dashboard** — a built-in Go TUI that tails privacy-safe request history live, with navigable panels, vim/arrow keys, range filters, pause/refresh, and a persistent Docker named volume.
+- **MCP server** — a built-in Model Context Protocol endpoint at `/mcp` (Streamable HTTP, JSON-RPC 2.0) that exposes cookies, HTML, fetch, Turnstile, mirroring, FlareSolverr commands and cache/browser state as tools for AI clients.
 
 ## Benchmarks
 
@@ -156,11 +157,35 @@ The CloudflareBypassForScraping routes, parameters and response shapes are prese
 | `GET /cache/stats`, `POST /cache/clear` | Cache inspection and clearing |
 | `GET /health` | Public liveness probe: `{"status":"ok","started_at_ms":...,"uptime_seconds":...}` |
 | `GET /openapi.json`, `/docs`, `/redoc` | OpenAPI schema and interactive API docs |
+| `POST /mcp` | Model Context Protocol JSON-RPC endpoint exposing solver operations as tools (enabled by default) |
 | `ANY /{path}` with `x-hostname` | Mirror a request through the cleared browser session and browser-matched TLS fingerprint |
 
 Mirroring accepts `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` and `OPTIONS`. Optional headers are `x-proxy` and `x-bypass-cache`. Mirror requests follow redirects by default and return the final response; set `CF_MIRROR_FOLLOW_REDIRECTS=false` to return the upstream 3xx response and `Location` header instead. `x-hostname` mirroring also works on `/`, `/v1`, `/cookies`, `/html`, `/fetch`, `/turnstile` and `/browsers`; `/cache/*`, `/health` and the docs endpoints stay local. Explicit Cloudflare WAF blocks fail fast with HTTP `500` and a blocked detail instead of retrying.
 
 Full request and response details are in [docs/USAGE.md](docs/USAGE.md).
+
+### MCP server
+
+The service is also an MCP server at `http://localhost:8191/mcp` (Streamable HTTP, stateless JSON-RPC 2.0). It is enabled by default; disable it with `--mcp=false` or `CF_MCP_ENABLED=false`. Tools: `health`, `get_cookies`, `get_html`, `fetch`, `solve_turnstile`, `mirror_request`, `flare_request`, `cache_stats`, `cache_clear` and `browsers`. `CF_AUTH_TOKEN` protects `/mcp` like every other route (send `x-auth-token`). Point an MCP client at the URL:
+
+```json
+{
+  "mcpServers": {
+    "goandbypasscloudflare": {
+      "type": "http",
+      "url": "http://localhost:8191/mcp"
+    }
+  }
+}
+```
+
+Example JSON-RPC call:
+
+```bash
+curl -X POST http://localhost:8191/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_html","arguments":{"url":"https://example.com"}}}'
+```
 
 ## Go package
 
@@ -243,6 +268,7 @@ CLI flags:
 | `--enable-cache` | `$CF_CACHE_ENABLED` / `true` | Cookie, response and mirror-session cache plus HTTP fast path; set `--enable-cache=false` or `CF_CACHE_ENABLED=false` to disable |
 | `--auth-token` | `$CF_AUTH_TOKEN` | Require `x-auth-token` on every request except `/health` |
 | `--log-level` | `$CF_LOG_LEVEL` / `info` | `debug`, `info`, `warn` or `error` |
+| `--mcp` | `$CF_MCP_ENABLED` / `true` | Expose the MCP JSON-RPC endpoint at `/mcp`; set `--mcp=false` or `CF_MCP_ENABLED=false` to disable |
 | `--workers` | `1` | Accepted for multi-worker deployment templates |
 
 Browser selection order: `CF_BROWSER_PATH`, then `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE`, then `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR` and the Camoufox cache directory. Camoufox is the default; mirroring automatically uses the matching Firefox TLS profile, or the Chrome profile when Chromium is selected. `CF_TLS_PROFILE` overrides the preset.

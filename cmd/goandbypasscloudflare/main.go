@@ -29,6 +29,7 @@ type cliConfig struct {
 	enableCache          bool
 	authToken            string
 	dashboardHistoryFile string
+	mcpEnabled           bool
 }
 
 func envIntOr(key string, def int) int {
@@ -55,6 +56,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 		defLogLevel = "info"
 	}
 	defCache := envBoolOr("CF_CACHE_ENABLED", true)
+	defMCP := envBoolOr("CF_MCP_ENABLED", true)
 	defDashboardHistory := os.Getenv("CF_DASHBOARD_HISTORY_FILE")
 	if defDashboardHistory == "" {
 		defDashboardHistory = "dashboard-history.jsonl"
@@ -71,6 +73,7 @@ func parseFlags(args []string, stderr io.Writer) (cliConfig, error) {
 	fs.BoolVar(&cfg.enableCache, "enable-cache", defCache, "Cache clearance cookies and reuse mirror sessions; set false to disable (env CF_CACHE_ENABLED)")
 	fs.StringVar(&cfg.authToken, "auth-token", "", "Require this value in the x-auth-token header on every request (env CF_AUTH_TOKEN)")
 	fs.StringVar(&cfg.dashboardHistoryFile, "dashboard-history-file", defDashboardHistory, "Path to persistent JSONL request history (env CF_DASHBOARD_HISTORY_FILE)")
+	fs.BoolVar(&cfg.mcpEnabled, "mcp", defMCP, "Expose the MCP JSON-RPC endpoint at /mcp (env CF_MCP_ENABLED)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
@@ -102,6 +105,11 @@ func applyEnv(cfg cliConfig) {
 	}
 	_ = os.Setenv("CF_LOG_LEVEL", cfg.logLevel)
 	_ = os.Setenv("CF_DASHBOARD_HISTORY_FILE", cfg.dashboardHistoryFile)
+	if cfg.mcpEnabled {
+		_ = os.Setenv("CF_MCP_ENABLED", "true")
+	} else {
+		_ = os.Setenv("CF_MCP_ENABLED", "false")
+	}
 }
 
 func cliLogLevel(raw string) slog.Level {

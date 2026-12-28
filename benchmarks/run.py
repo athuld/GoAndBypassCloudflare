@@ -154,6 +154,18 @@ def destination_matches(target, data):
         return False
 
 
+def body_has_content(html):
+    """Require a non-empty rendered body so head-only partial pages cannot pass."""
+    match = re.search(r"<body\b[^>]*>([\s\S]*?)(?:</body>|$)", html, re.I)
+    if not match:
+        return False
+    body = re.sub(r"<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)>", "", match.group(1), flags=re.I)
+    if re.search(r"<(?:img|svg|video|canvas|iframe|object|embed)\b", body, re.I):
+        return True
+    text = re.sub(r"<[^>]+>", " ", body)
+    return bool(re.sub(r"\s+", "", text))
+
+
 def verify(target, status, data):
     html = (data.get("solution") or {}).get("response") or ""
     visible = re.sub(r"<(?:script|style)\b[^>]*>[\s\S]*?</(?:script|style)>", "", html, flags=re.I)
@@ -161,7 +173,7 @@ def verify(target, status, data):
     wall = bool(WALL_TITLE.search(visible) or re.search(r'id=["\']challenge-form["\']|_cf_chl_opt', html, re.I))
     return (status == 200 and data.get("status") == "ok"
             and (data.get("solution") or {}).get("status") == 200
-            and marker and not wall and destination_matches(target, data))
+            and marker and not wall and body_has_content(html) and destination_matches(target, data))
 
 
 class WidgetEvidence(HTMLParser):

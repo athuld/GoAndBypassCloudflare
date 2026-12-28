@@ -782,6 +782,17 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 	}, true
 }
 
+// flareHTMLHasBody reports whether captured HTML contains a body element.
+// Head-only snapshots can occur briefly while a solved challenge is committing;
+// they are returned to the caller but must not poison the response cache.
+func flareHTMLHasBody(html string) bool {
+	trimmed := strings.TrimSpace(html)
+	if trimmed == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(trimmed), "<body")
+}
+
 func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
 	timeout := opts.MaxTimeout
 	if timeout <= 0 {
@@ -904,7 +915,12 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 	}
 	pageHTML := ""
 	if !opts.ReturnOnlyCookies {
-		pageHTML, _ = p.StableHTML(jobCtx, b.cfg)
+		html, err := p.StableHTML(jobCtx, b.cfg)
+		if err != nil {
+			b.log(jobCtx, slog.LevelWarn, "flare request HTML capture failed", "url", sanitizeURLForLog(opts.URL), "error", safeErrorForLog(err))
+			return nil, err
+		}
+		pageHTML = html
 	}
 	screenshot := ""
 	if opts.ReturnScreenshot {
@@ -929,9 +945,13 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		}
 		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
 		if !opts.ReturnOnlyCookies && b.responses != nil {
-			b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
-				HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, Cookies: cookieMap,
-			}, b.cfg.CookieTTL)
+			if flareHTMLHasBody(pageHTML) {
+				b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
+					HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, Cookies: cookieMap,
+				}, b.cfg.CookieTTL)
+			} else {
+				b.log(jobCtx, slog.LevelWarn, "flare request response HTML incomplete; not caching", "url", sanitizeURLForLog(opts.URL), "bytes", len(pageHTML))
+			}
 		}
 		b.log(jobCtx, slog.LevelDebug, "flare request cookies cached", "cache_key", cacheKey(opts.URL, opts.Proxy), "cookies_count", len(cookieMap), "all_cookies_count", len(allCookies))
 	}

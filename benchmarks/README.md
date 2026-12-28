@@ -33,8 +33,9 @@ Standalone CAPTCHA widgets and other protection providers are outside this compa
 
 ## Verification
 
-The collector checks expected content, final hostname/path, API and document status, and the
-absence of recognized challenge walls. Status 200 alone is insufficient: FlareSolverr and
+The collector checks expected content, a non-empty rendered `<body>` (visible text or media;
+script/style-only and head-only pages fail), final hostname/path, API and document status, and
+the absence of recognized challenge walls. Status 200 alone is insufficient: FlareSolverr and
 GoAndBypassCloudflare synthesize document status 200. NopeCHA can redirect
 `/demo/cloudflare` to `/demo`; both paths are accepted explicitly. Other targets must match
 their requested path.

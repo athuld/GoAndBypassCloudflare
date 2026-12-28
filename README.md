@@ -20,14 +20,14 @@ GoAndBypassCloudflare is a drop-in replacement for [FlareSolverr](https://github
 
 ## Benchmarks
 
-Same `/v1` `request.get` workload against TRAWL, FlareSolverr and Byparr on three Cloudflare-protected pages: two rounds, one first request and two repeats per page per round, warm browser, cleared target cache and a 30s timeout. Measured **2026-12-22**.
+Same `/v1` `request.get` workload against TRAWL, FlareSolverr and Byparr on three Cloudflare-protected pages: two rounds, one first request and two repeats per page per round, warm browser, cleared target cache and a 30s timeout. Measured **2026-12-28**.
 
 | Tool | Verified | Best first | Best repeat | Default CPU (all / matched) | Peak working RAM | Idle CPU | Idle working RAM |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **GoAndBypassCloudflare** | 18/18 | **4.9–7.9s** | **34–39ms** | **51.3s / 51.3s** | **800 MiB** | **0.01%** | 364 MiB |
-| TRAWL economy (v2.0.1) | 18/18 | 8.5–13.7s | 369ms–1.1s | 88.4s / 88.4s | 1215 MiB | 2.65% | 660 MiB |
-| FlareSolverr (v3.5.2) | 18/18 | 12.6–14.2s | 12.6–13.2s | 367.0s / 367.0s | 929 MiB | 0.01% | 59 MiB* |
-| Byparr (v3.1.1) | 18/18 | 10.1–15.3s | 9.8–16.2s | 475.1s / 475.1s | 1170 MiB | 0.23% | 117 MiB* |
+| **GoAndBypassCloudflare** | 18/18 | **4.3–6.2s** | **28–42ms** | **38.3s / 38.3s** | **756 MiB** | 0.07% | 355 MiB |
+| TRAWL economy (v2.0.1) | 18/18 | 5.6–9.0s | 402ms–761ms | 59.2s / 59.2s | 1097 MiB | 2.64% | 512 MiB |
+| FlareSolverr (v3.5.2) | 18/18 | 11.9–12.7s | 11.9–12.6s | 245.1s / 245.1s | 907 MiB | **0.01%** | 40 MiB* |
+| Byparr (v3.1.1) | 18/18 | 7.1–9.5s | 6.8–13.4s | 292.6s / 292.6s | 1231 MiB | 0.25% | 104 MiB* |
 
 Compared images: TRAWL `ghcr.io/germondai/trawl:2.0.1`, FlareSolverr `ghcr.io/flaresolverr/flaresolverr:v3.5.2`, Byparr `ghcr.io/thephaseless/byparr:v3.1.1`, pinned by digest for reproducible runs.
 

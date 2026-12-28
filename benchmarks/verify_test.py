@@ -77,6 +77,20 @@ class ContentVerification(unittest.TestCase):
         html = '<title>Catalog item</title><form id="challenge-form">Checking your browser</form>'
         self.assertFalse(verify(self.target, 200, self.response(html=html)))
 
+    def test_head_only_response_is_not_success(self):
+        html = "<html><head><title>Catalog item</title></head></html>"
+        self.assertFalse(verify(self.target, 200, self.response(html=html)))
+
+    def test_empty_or_script_only_body_is_not_success(self):
+        for body in ["   ", "<script>window.loaded = true</script>"]:
+            with self.subTest(body=body):
+                html = f"<html><head><title>Catalog item</title></head><body>{body}</body></html>"
+                self.assertFalse(verify(self.target, 200, self.response(html=html)))
+
+    def test_body_media_without_text_is_success(self):
+        html = '<html><head><title>Catalog item</title></head><body><img src="/item.png"></body></html>'
+        self.assertTrue(verify(self.target, 200, self.response(html=html)))
+
     def test_all_products_receive_same_flaresolverr_payload(self):
         expected = {"cmd": "request.get", "url": self.target["url"], "maxTimeout": 30000}
         for product in ["goandbypasscloudflare", "trawl", "flaresolverr", "byparr"]:

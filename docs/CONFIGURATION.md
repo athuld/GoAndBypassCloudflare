@@ -113,14 +113,16 @@ Default logs are minimal human-readable lines on stderr, one per event (for exam
 | `FONTCONFIG_FILE` | bundled fonts config | Override the fontconfig file. Otherwise one is generated from Camoufox's bundled Linux fonts (`L`, `LM`, `LMW`, `LW`) when available. |
 | `CF_HEADLESS` | always on | Ignored; browsers always run headless (kept for compatibility). |
 | `CF_LOCALE` | `en-US` | Browser `--lang`/`Accept-Language` and the `Accept-Language` used by mirroring. |
-| `CF_HTML_SETTLE_POLL` | `0.1` | Seconds between HTML snapshots while `/html` waits for the DOM to stabilise. |
+| `CF_HTML_SETTLE_POLL` | `0.1` | Seconds between HTML snapshots while browser-rendered responses wait for the DOM to stabilise. |
 | `CF_HTML_SETTLE_STABLE_ROUNDS` | `2` | Equal-length snapshots in a row required before returning. Set to `0` to disable settling. |
-| `CF_HTML_SETTLE_MAX` | `1.2` | Maximum seconds `/html` waits for the DOM to stabilise. |
+| `CF_HTML_SETTLE_MAX` | `1.2` | Maximum seconds browser-rendered responses wait for the DOM to stabilise. |
 | `CF_FETCH_MAX_BYTES` | `52428800` | Largest response `/fetch` returns (50 MB). |
 | `CF_BROWSER_NO_SANDBOX` | `false` (`true` in Docker) | Pass `--no-sandbox`; also applied automatically when running as root. |
 | `PORT` | `8191` | Port for the server and the CLI default / Compose healthcheck. |
 
 If Camoufox takes longer than the default startup window (for example on a busy or low-resource host, or after resuming a VM/container), raise `CF_BROWSER_STARTUP_TIMEOUT` (for example `CF_BROWSER_STARTUP_TIMEOUT=120`). A timed-out launch is cleaned up and retried once with the same timeout.
+
+Browser-solved `POST /v1` requests wait for the DOM to settle using the `CF_HTML_SETTLE_*` settings before capturing `solution.response`, avoiding head-only HTML returned immediately after a challenge clears. If the HTML read fails, `/v1` returns an error; if the captured snapshot is empty or has no `<body`, it is returned once but skipped for response-cache storage so a partial page cannot poison subsequent requests.
 
 Auto-detection order without `CF_BROWSER_PATH` is `CAMOUFOX_BINARY_PATH` / `CAMOUFOX_EXECUTABLE` / `CAMOUCAT_BINARY_PATH`, `/opt/camoufox`, `CAMOUFOX_INSTALL_DIR`, and the Camoufox cache. Camoufox is the default engine.
 

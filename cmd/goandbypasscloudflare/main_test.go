@@ -22,8 +22,46 @@ func TestParseFlagsDefaultsAndEnv(t *testing.T) {
 	if cfg.host != "0.0.0.0" || cfg.port != 9123 || cfg.workers != 1 || cfg.logLevel != "info" || cfg.browsers != 5 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if !cfg.headless || !cfg.enableCache || cfg.authToken != "" {
+	if !cfg.headless || !cfg.enableCache || cfg.authToken != "" || !cfg.mcpEnabled {
 		t.Fatalf("unexpected default toggles: %+v", cfg)
+	}
+}
+
+func TestParseFlagsMCPCanBeDisabled(t *testing.T) {
+	t.Setenv("CF_MCP_ENABLED", "false")
+	cfg, err := parseFlags(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.mcpEnabled {
+		t.Fatal("CF_MCP_ENABLED=false should disable MCP")
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_MCP_ENABLED") != "false" {
+		t.Fatalf("env MCP disable not applied: %q", os.Getenv("CF_MCP_ENABLED"))
+	}
+
+	t.Setenv("CF_MCP_ENABLED", "true")
+	cfg, err = parseFlags([]string{"--mcp=false"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.mcpEnabled {
+		t.Fatal("--mcp=false should disable MCP")
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_MCP_ENABLED") != "false" {
+		t.Fatalf("flag MCP disable not applied: %q", os.Getenv("CF_MCP_ENABLED"))
+	}
+
+	t.Setenv("CF_MCP_ENABLED", "")
+	cfg, err = parseFlags(nil, io.Discard)
+	if err != nil || !cfg.mcpEnabled {
+		t.Fatalf("default MCP = %+v err=%v", cfg, err)
+	}
+	applyEnv(cfg)
+	if os.Getenv("CF_MCP_ENABLED") != "true" {
+		t.Fatalf("env MCP enable not applied: %q", os.Getenv("CF_MCP_ENABLED"))
 	}
 }
 

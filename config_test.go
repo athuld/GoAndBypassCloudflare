@@ -5,6 +5,17 @@ import (
 	"time"
 )
 
+func TestDefaultConfigMCPEnabledByDefault(t *testing.T) {
+	t.Setenv("CF_MCP_ENABLED", "")
+	if cfg := DefaultConfig(); !cfg.MCPEnabled {
+		t.Fatal("MCP should be enabled by default")
+	}
+	t.Setenv("CF_MCP_ENABLED", "false")
+	if cfg := DefaultConfig(); cfg.MCPEnabled {
+		t.Fatal("CF_MCP_ENABLED=false should disable MCP")
+	}
+}
+
 func TestDefaultConfigAlwaysHeadless(t *testing.T) {
 	t.Setenv("CF_HEADLESS", "")
 	if cfg := DefaultConfig(); !cfg.Headless {
@@ -69,6 +80,7 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	t.Setenv("CF_DASHBOARD_HISTORY_MAX_BYTES", "1048576")
 	t.Setenv("CF_DASHBOARD_HISTORY_RETENTION_HOURS", "48")
 	t.Setenv("CF_DASHBOARD_HISTORY_MAX_EVENTS", "1234")
+	t.Setenv("CF_MCP_ENABLED", "false")
 	cfg := DefaultConfig()
 	if cfg.CacheEnabled || cfg.CookieTTL != 750*time.Second || !cfg.IPCheckEnabled || cfg.IPCheckURL != "https://ip.example.test" {
 		t.Fatalf("cache/ip config overrides not applied: %+v", cfg)
@@ -94,6 +106,9 @@ func TestDefaultConfigEnvironmentOverrides(t *testing.T) {
 	if cfg.DashboardHistoryFile != "/data/dashboard.jsonl" || cfg.DashboardHistoryMaxBytes != 1048576 ||
 		cfg.DashboardHistoryRetention != 48*time.Hour || cfg.DashboardHistoryMaxEvents != 1234 {
 		t.Fatalf("dashboard history overrides not applied: %+v", cfg)
+	}
+	if cfg.MCPEnabled {
+		t.Fatalf("MCP env override not applied: %+v", cfg)
 	}
 }
 

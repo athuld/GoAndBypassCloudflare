@@ -52,6 +52,8 @@ func dashboardRequestSource(method, path, targetHost string) (string, bool) {
 		return "fetch", true
 	case "/turnstile":
 		return "turnstile", true
+	case "/mcp":
+		return "mcp", true
 	default:
 		return "mirror", true
 	}

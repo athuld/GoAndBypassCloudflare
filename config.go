@@ -53,6 +53,8 @@ type Config struct {
 	DashboardHistoryMaxBytes  int64
 	DashboardHistoryRetention time.Duration
 	DashboardHistoryMaxEvents int
+	// MCPEnabled exposes the JSON-RPC MCP endpoint at /mcp when true.
+	MCPEnabled bool
 }
 
 // DefaultConfig reads CF_* environment variables and applies defaults.
@@ -95,6 +97,7 @@ func DefaultConfig() Config {
 		DashboardHistoryMaxBytes:  int64(envFloat("CF_DASHBOARD_HISTORY_MAX_BYTES", float64(DefaultDashboardHistoryMaxBytes))),
 		DashboardHistoryRetention: time.Duration(envFloat("CF_DASHBOARD_HISTORY_RETENTION_HOURS", DefaultDashboardHistoryRetention.Hours()) * float64(time.Hour)),
 		DashboardHistoryMaxEvents: envInt("CF_DASHBOARD_HISTORY_MAX_EVENTS", DefaultDashboardHistoryMaxEvents),
+		MCPEnabled:                envBool("CF_MCP_ENABLED", true),
 	}
 }
 

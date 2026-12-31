@@ -205,7 +205,7 @@ func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale strin
 	if len(preset) > 0 && preset[0] != "" {
 		profile = preset[0]
 	}
-	headerSet := chromeHeaders(locale)
+	headerSet := chromeHeaders(locale, cfData.ClientHints)
 	if strings.HasPrefix(strings.ToLower(profile), "firefox") {
 		headerSet = firefoxHeaders(locale)
 	}

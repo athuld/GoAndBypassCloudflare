@@ -151,15 +151,31 @@ func AcceptLanguage(locale string) string {
 	return locale
 }
 
-func chromeHeaders(locale string) [][2]string {
-	return [][2]string{
-		{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"},
-		{"Accept-Language", AcceptLanguage(locale)},
-		{"Accept-Encoding", "gzip, deflate, br, zstd"},
-		{"Connection", "keep-alive"},
-		{"Upgrade-Insecure-Requests", "1"},
-		{"Cache-Control", "max-age=0"},
+// chromeHeaders is the header set of a Chromium top-level navigation, in the
+// order Chrome sends it. hints are the solving browser's client hints; without
+// them (Camoufox, or a cache entry written before they were recorded) the
+// Sec-CH-UA headers are left out rather than guessed, since Chrome, Chromium,
+// Edge and Brave send different brands behind the same User-Agent.
+func chromeHeaders(locale string, hints *ClientHints) [][2]string {
+	var out [][2]string
+	if hints.valid() {
+		out = append(out,
+			[2]string{"Sec-Ch-Ua", hints.Brands},
+			[2]string{"Sec-Ch-Ua-Mobile", hints.Mobile},
+			[2]string{"Sec-Ch-Ua-Platform", hints.Platform},
+		)
 	}
+	return append(out,
+		[2]string{"Upgrade-Insecure-Requests", "1"},
+		[2]string{"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"},
+		[2]string{"Sec-Fetch-Site", "none"},
+		[2]string{"Sec-Fetch-Mode", "navigate"},
+		[2]string{"Sec-Fetch-User", "?1"},
+		[2]string{"Sec-Fetch-Dest", "document"},
+		[2]string{"Accept-Encoding", "gzip, deflate, br, zstd"},
+		[2]string{"Accept-Language", AcceptLanguage(locale)},
+		[2]string{"Priority", "u=0, i"},
+	)
 }
 
 func firefoxHeaders(locale string) [][2]string {
@@ -174,6 +190,5 @@ func firefoxHeaders(locale string) [][2]string {
 		{"Sec-Fetch-User", "?1"},
 		{"Priority", "u=0, i"},
 		{"TE", "trailers"},
-		{"Cache-Control", "max-age=0"},
 	}
 }

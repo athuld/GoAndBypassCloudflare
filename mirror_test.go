@@ -109,8 +109,11 @@ func TestPrepareMirrorHeaders(t *testing.T) {
 	if out.Get("X-Custom") != "keep" || out.Get("Accept-Language") != "fr-FR" {
 		t.Errorf("client headers lost: %v", out)
 	}
-	if out.Get("Accept") == "" || out.Get("Upgrade-Insecure-Requests") != "1" || out.Get("Cache-Control") != "max-age=0" {
-		t.Errorf("chrome headers missing: %v", out)
+	if out.Get("Accept") == "" || out.Get("Upgrade-Insecure-Requests") != "1" {
+		t.Errorf("browser headers missing: %v", out)
+	}
+	if v := out.Get("Cache-Control"); v != "" {
+		t.Errorf("Cache-Control = %q; browsers send it only on a reload", v)
 	}
 	if strings.Contains(strings.ToLower(out.Get("Accept-Language")), "q=") {
 		t.Errorf("locale header unexpectedly has weights")

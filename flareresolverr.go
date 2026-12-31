@@ -670,7 +670,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		filtered = append(filtered, opts.Cookies...)
 		cookies := flareCookieMap(filtered)
 		start := time.Now()
-		data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, opts.SessionUserAgent, "html")
+		data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, opts.SessionUserAgent, nil, "html")
 		if !ok || data == nil {
 			markDashboardCacheMiss(ctx)
 			return nil, false
@@ -742,7 +742,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 		cookies[name] = value
 	}
 	start := time.Now()
-	data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, cached.UserAgent, "html")
+	data, ok := b.tryHTTPFastPath(ctx, opts.URL, opts.Proxy, cookies, cached.UserAgent, cached.ClientHints, "html")
 	if !ok || data == nil {
 		markDashboardCacheMiss(ctx)
 		return nil, false
@@ -758,7 +758,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 			ip := *cached.ExitIP
 			exitIP = &ip
 		}
-		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP, details, all)
+		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP, details, all, data.ClientHints)
 	}
 	html := ""
 	if !opts.ReturnOnlyCookies {
@@ -767,7 +767,7 @@ func (b *CFBypasser) tryFlareFastPath(ctx context.Context, opts FlareRequestOpti
 	if !opts.ReturnOnlyCookies && b.responses != nil {
 		b.responses.Set(respKey, &BrowserData{
 			HTML: data.HTML, URL: data.URL, StatusCode: data.StatusCode,
-			ContentType: data.ContentType, UserAgent: data.UserAgent, Cookies: data.Cookies,
+			ContentType: data.ContentType, UserAgent: data.UserAgent, ClientHints: data.ClientHints, Cookies: data.Cookies,
 		}, b.cfg.CookieTTL)
 	}
 	markDashboardCacheHit(ctx, "cookies")
@@ -929,6 +929,7 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 		}
 	}
 	ua := mustGetUA(jobCtx, session, p)
+	hints := getClientHints(jobCtx, p)
 	finalStatus := normalizeHTTPStatus(res.Status)
 	if !isCacheableStatus(finalStatus) {
 		b.InvalidateCookies(opts.URL, opts.Proxy)
@@ -943,11 +944,11 @@ func (b *CFBypasser) FlareRequest(ctx context.Context, opts FlareRequestOptions)
 			ip := b.getExitIP(jobCtx, opts.Proxy)
 			exitIP = &ip
 		}
-		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies)
+		b.Cache.SetDetailedForHostname(dashboardDomainFromURL(opts.URL), cacheKey(opts.URL, opts.Proxy), cookieMap, ua, b.cfg.CookieTTL, exitIP, cookies, allCookies, hints)
 		if !opts.ReturnOnlyCookies && b.responses != nil {
 			if flareHTMLHasBody(pageHTML) {
 				b.responses.Set(responseCacheKey("flare", opts.URL, opts.Proxy), &BrowserData{
-					HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, Cookies: cookieMap,
+					HTML: pageHTML, URL: finalURL, StatusCode: finalStatus, UserAgent: ua, ClientHints: hints, Cookies: cookieMap,
 				}, b.cfg.CookieTTL)
 			} else {
 				b.log(jobCtx, slog.LevelWarn, "flare request response HTML incomplete; not caching", "url", sanitizeURLForLog(opts.URL), "bytes", len(pageHTML))

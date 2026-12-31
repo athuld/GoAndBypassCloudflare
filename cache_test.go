@@ -111,6 +111,32 @@ func TestCookieCacheLoadHandlesMalformedAndPartialEntries(t *testing.T) {
 	}
 }
 
+// The solving browser's client hints are stored with its cookies, survive a
+// restart, and are absent from entries written without them.
+func TestCookieCacheClientHints(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "cache.json")
+	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
+	c := NewCookieCache(file, true, time.Minute)
+	c.SetWithHostname("example.com", "with", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil, hints)
+	c.SetDetailedForHostname("example.com", "detailed", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil, nil, nil, hints)
+	c.SetWithHostname("example.com", "without", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil)
+
+	reopened := NewCookieCache(file, true, time.Minute)
+	for _, key := range []string{"with", "detailed"} {
+		got := reopened.Get(key)
+		if got == nil || got.ClientHints == nil || *got.ClientHints != *hints {
+			t.Fatalf("%s: client hints after reload = %+v", key, got)
+		}
+		got.ClientHints.Brands = "changed"
+		if again := reopened.Get(key); again.ClientHints.Brands != hints.Brands {
+			t.Fatalf("%s: Get aliases the cached client hints", key)
+		}
+	}
+	if got := reopened.Get("without"); got == nil || got.ClientHints != nil {
+		t.Fatalf("entry without hints = %+v", got)
+	}
+}
+
 func TestCookieCacheSetDetailedCloneAndInvalidate(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "cache.json")
 	c := NewCookieCache(file, true, time.Minute)

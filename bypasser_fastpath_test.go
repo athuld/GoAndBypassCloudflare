@@ -14,6 +14,43 @@ import (
 	"time"
 )
 
+// The Chrome fast path sends the solving browser's client hints with a
+// Chrome navigation's headers, and no reload-only Cache-Control.
+func TestHTTPFastPathChromeClientHints(t *testing.T) {
+	got := make(chan http.Header, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<html><head><title>Fast</title></head><body>ok</body></html>")
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.TLSProfile = "chrome-latest"
+	b := newUnitBypasser(t, cfg)
+	hints := &ClientHints{Brands: `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`, Mobile: "?0", Platform: `"Linux"`}
+	data, ok := b.tryHTTPFastPath(context.Background(), srv.URL, "", map[string]string{"cf_clearance": "v"}, "UA", hints, "html")
+	if !ok || data == nil || data.ClientHints != hints {
+		t.Fatalf("fast path = %+v ok=%v", data, ok)
+	}
+	h := <-got
+	for name, want := range map[string]string{
+		"Sec-Ch-Ua":          hints.Brands,
+		"Sec-Ch-Ua-Mobile":   "?0",
+		"Sec-Ch-Ua-Platform": `"Linux"`,
+		"Sec-Fetch-Mode":     "navigate",
+		"Sec-Fetch-Dest":     "document",
+		"Priority":           "u=0, i",
+	} {
+		if v := h.Get(name); v != want {
+			t.Errorf("%s = %q, want %q", name, v, want)
+		}
+	}
+	if v := h.Get("Cache-Control"); v != "" {
+		t.Errorf("Cache-Control = %q", v)
+	}
+}
+
 func TestHTTPFastPathAndResponseCache(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +226,7 @@ func TestHTTPFastPathRejectsChallengePage(t *testing.T) {
 
 	// Fast path rejects the challenge page; without a browser job it falls
 	// through, which we detect by checking no response was cached.
-	if data, ok := b.tryHTTPFastPath(context.Background(), srv.URL, "", nil, "", "html"); ok || data != nil {
+	if data, ok := b.tryHTTPFastPath(context.Background(), srv.URL, "", nil, "", nil, "html"); ok || data != nil {
 		t.Fatalf("challenge page should be rejected, got %+v", data)
 	}
 }

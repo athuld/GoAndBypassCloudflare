@@ -19,6 +19,7 @@ type CacheEntry struct {
 	Hostname      string            `json:"hostname,omitempty"`
 	Cookies       map[string]string `json:"cookies"`
 	UserAgent     string            `json:"user_agent"`
+	ClientHints   *ClientHints      `json:"client_hints,omitempty"`
 	Timestamp     string            `json:"timestamp"`
 	ExpiresAt     string            `json:"expires_at"`
 	ExitIP        *string           `json:"exit_ip"`
@@ -197,6 +198,7 @@ func (e *CacheEntry) clone() *CacheEntry {
 		ip := *e.ExitIP
 		cp.ExitIP = &ip
 	}
+	cp.ClientHints = e.ClientHints.clone()
 	if e.CookieDetails != nil {
 		cp.CookieDetails = append([]CookieInfo(nil), e.CookieDetails...)
 	}
@@ -214,20 +216,32 @@ func (c *CookieCache) Set(key string, cookies map[string]string, userAgent strin
 // SetWithHostname stores cookies under key and records the target hostname
 // so /cache/stats can report real cached domains instead of hashed keys.
 func (c *CookieCache) SetWithHostname(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string) {
-	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, nil, nil)
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, nil, nil, nil)
+}
+
+// SetWithHostnameAndHints is SetWithHostname that also records the solving
+// browser's client hints.
+func (c *CookieCache) SetWithHostnameAndHints(hostname, key string, cookies map[string]string, userAgent string, hints *ClientHints, ttl time.Duration, exitIP *string) {
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, nil, nil, hints)
 }
 
 // SetDetailed also stores browser cookie metadata for fast-path responses.
 func (c *CookieCache) SetDetailed(key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
-	c.setDetailed("", key, cookies, userAgent, ttl, exitIP, details, all)
+	c.setDetailed("", key, cookies, userAgent, ttl, exitIP, details, all, nil)
 }
 
 // SetDetailedForHostname stores browser cookie metadata and the target hostname.
 func (c *CookieCache) SetDetailedForHostname(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
-	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, details, all)
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, details, all, nil)
 }
 
-func (c *CookieCache) setDetailed(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
+// SetDetailedForHostnameAndHints is SetDetailedForHostname that also records
+// the solving browser's client hints.
+func (c *CookieCache) SetDetailedForHostnameAndHints(hostname, key string, cookies map[string]string, userAgent string, hints *ClientHints, ttl time.Duration, exitIP *string, details, all []CookieInfo) {
+	c.setDetailed(hostname, key, cookies, userAgent, ttl, exitIP, details, all, hints)
+}
+
+func (c *CookieCache) setDetailed(hostname, key string, cookies map[string]string, userAgent string, ttl time.Duration, exitIP *string, details, all []CookieInfo, hints *ClientHints) {
 	if c == nil || !c.enabled {
 		return
 	}
@@ -241,6 +255,9 @@ func (c *CookieCache) setDetailed(hostname, key string, cookies map[string]strin
 	}
 	e := &CacheEntry{Key: key, Hostname: strings.ToLower(strings.TrimSpace(hostname)), Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
 		Timestamp: pyISOTime(now), ExpiresAt: pyISOTime(now.Add(ttl)), created: now, expires: now.Add(ttl)}
+	if hints.valid() {
+		e.ClientHints = hints.clone()
+	}
 	if len(details) > 0 {
 		e.CookieDetails = append([]CookieInfo(nil), details...)
 	}

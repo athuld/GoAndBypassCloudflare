@@ -195,6 +195,51 @@ func TestFlareV1Sessions(t *testing.T) {
 	}
 }
 
+// A named session keeps the client hints its browser solve returned and hands
+// them to later requests. A result without hints keeps them while the
+// User-Agent is unchanged, and drops them when the User-Agent changes.
+func TestFlareSessionCarriesClientHints(t *testing.T) {
+	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
+	results := []struct {
+		ua    string
+		hints *ClientHints
+	}{{"Chrome UA", hints}, {"Chrome UA", nil}, {"Chrome UA", nil}, {"Firefox UA", nil}, {"Firefox UA", nil}}
+	fb := &fakeFlareBypass{}
+	fb.fn = func(_ context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
+		r := results[len(fb.opts)-1]
+		return &FlareRequestResult{URL: opts.URL, HTML: "<html>ok</html>", UserAgent: r.ua, ClientHints: r.hints}, nil
+	}
+	app, _ := newFlareTestServer(t, fb)
+	post := func() {
+		t.Helper()
+		if _, body := postV1(t, app, map[string]any{"cmd": "request.get", "session": "ch", "url": "https://example.com"}); body["status"] != "ok" {
+			t.Fatalf("session request failed: %v", body)
+		}
+	}
+	for range 3 {
+		post()
+	}
+	if fb.opts[0].SessionClientHints != nil {
+		t.Fatalf("fresh session has hints: %+v", fb.opts[0].SessionClientHints)
+	}
+	for i := 1; i < 3; i++ {
+		if got := fb.opts[i].SessionClientHints; got == nil || *got != *hints {
+			t.Fatalf("request %d session hints = %+v, want %+v", i, got, hints)
+		}
+	}
+	// Session snapshots don't share the stored hints.
+	fb.opts[1].SessionClientHints.Brands = "changed"
+	post()
+	if got := fb.opts[3].SessionClientHints; got == nil || got.Brands != hints.Brands {
+		t.Fatalf("session snapshot aliases the stored hints: %+v", got)
+	}
+	// Request 4 returned a Firefox UA without hints: the Chrome hints go.
+	post()
+	if got := fb.opts[4]; got.SessionUserAgent != "Firefox UA" || got.SessionClientHints != nil {
+		t.Fatalf("after a UA change: ua=%q hints=%+v", got.SessionUserAgent, got.SessionClientHints)
+	}
+}
+
 func TestFlareStoreTTLAndList(t *testing.T) {
 	st := newFlareStore()
 	sess, fresh := st.create("", "", false)

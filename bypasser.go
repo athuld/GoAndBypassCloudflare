@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -25,11 +27,93 @@ import (
 type BrowserData struct {
 	Cookies     map[string]string
 	UserAgent   string
+	ClientHints *ClientHints
 	HTML        string
 	URL         string
 	StatusCode  int
 	ContentType string
 	Body        []byte
+}
+
+// ClientHints are the solving browser's low-entropy User-Agent client hints,
+// as header values: what a Chromium browser sends as Sec-CH-UA,
+// Sec-CH-UA-Mobile and Sec-CH-UA-Platform on a navigation. Firefox-based
+// browsers have none.
+type ClientHints struct {
+	Brands   string `json:"sec_ch_ua"`
+	Mobile   string `json:"sec_ch_ua_mobile"`
+	Platform string `json:"sec_ch_ua_platform"`
+}
+
+func (h *ClientHints) valid() bool {
+	return h != nil && h.Brands != "" && h.Mobile != "" && h.Platform != ""
+}
+
+// clone returns a copy of h that shares no memory with it; nil stays nil.
+func (h *ClientHints) clone() *ClientHints {
+	if h == nil {
+		return nil
+	}
+	cp := *h
+	return &cp
+}
+
+// secureContext reports whether Chrome treats u as a secure context, the
+// only origins it sends client hints to: https, or a loopback host.
+func secureContext(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// clientHintsScript renders navigator.userAgentData as the three header
+// values. Its brand list is the one the browser serializes into Sec-CH-UA,
+// in the same order.
+const clientHintsScript = `(() => {
+  const d = navigator.userAgentData;
+  if (!d || !Array.isArray(d.brands) || d.brands.length === 0) return "";
+  return JSON.stringify({
+    sec_ch_ua: d.brands.map(b => '"' + b.brand + '";v="' + b.version + '"').join(", "),
+    sec_ch_ua_mobile: d.mobile ? "?1" : "?0",
+    sec_ch_ua_platform: '"' + d.platform + '"',
+  });
+})()`
+
+// clientHints reads the page's client hints, or nil when the browser has
+// none (Camoufox) or the read fails.
+func (b *CFBypasser) clientHints(ctx context.Context, p *Page) *ClientHints {
+	if p == nil {
+		return nil
+	}
+	raw, err := p.EvalString(ctx, clientHintsScript)
+	if err != nil {
+		b.log(ctx, slog.LevelDebug, "client hints unavailable", "error", safeErrorForLog(err))
+		return nil
+	}
+	h := parseClientHints(raw)
+	if h == nil && raw != "" {
+		b.log(ctx, slog.LevelDebug, "client hints unparseable", "raw", truncateLogValue(raw, 1024))
+	}
+	return h
+}
+
+// parseClientHints decodes clientHintsScript's result: nil when it is empty
+// or incomplete.
+func parseClientHints(raw string) *ClientHints {
+	var h ClientHints
+	if raw == "" || json.Unmarshal([]byte(raw), &h) != nil || !h.valid() {
+		return nil
+	}
+	return &h
 }
 
 // TurnstileToken is the successful result of a Turnstile solve.
@@ -424,6 +508,7 @@ func (b *CFBypasser) job(ctx context.Context, browser *Browser, mode, rawURL, pr
 	}
 	data.Cookies = cookies
 	data.UserAgent = mustGetUA(ctx, session, p)
+	data.ClientHints = b.clientHints(ctx, p)
 	return data, result.CFDetected, nil
 }
 
@@ -570,7 +655,7 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
 			markDashboardCacheHit(ctx, "cookies")
 			b.log(ctx, slog.LevelInfo, "cookies served from cache", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
-			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
+			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent, ClientHints: cached.ClientHints}, nil
 		}
 	}
 	if !b.cfg.CacheEnabled {
@@ -594,7 +679,7 @@ func (b *CFBypasser) GetOrGenerateCookiesTimed(ctx context.Context, rawURL, prox
 		if accept {
 			markDashboardCacheHit(ctx, "cookies")
 			b.log(ctx, slog.LevelInfo, "cookies served from cache after wait", "url", sanitizeURLForLog(rawURL), "cache_key", key, "cookies_count", len(cached.Cookies))
-			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent}, nil
+			return &BrowserData{Cookies: cached.Cookies, UserAgent: cached.UserAgent, ClientHints: cached.ClientHints}, nil
 		}
 	}
 	b.log(ctx, slog.LevelDebug, "generating fresh cookies", "cache_key", key, "url", sanitizeURLForLog(rawURL))
@@ -739,18 +824,16 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 		}
 	}
 	b.log(ctx, slog.LevelDebug, "browser bypass starting", "mode", mode, "url", sanitizeURLForLog(rawURL), "proxy", safeProxyForLog(proxy), "restore_cache", restore, "cache_key", key)
-	var cachedCookies map[string]string
-	var cachedUA string
+	var cachedID fastPathIdentity
 	if restore {
 		if cached := b.readValidCache(ctx, key, proxy); cached != nil {
-			cachedCookies = cached.Cookies
-			cachedUA = cached.UserAgent
+			cachedID = fastPathIdentity{Cookies: cached.Cookies, UserAgent: cached.UserAgent, Hints: cached.ClientHints}
 			markDashboardCacheHit(ctx, "cookies")
-			b.log(ctx, slog.LevelDebug, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedCookies))
+			b.log(ctx, slog.LevelDebug, "restored cached cookies into browser", "mode", mode, "cache_key", key, "cookies_count", len(cachedID.Cookies))
 		}
 	}
 	if restore && (mode == "html" || mode == "fetch") {
-		if data, ok := b.tryHTTPFastPath(ctx, rawURL, proxy, cachedCookies, cachedUA, mode); ok {
+		if data, ok := b.tryHTTPFastPath(ctx, rawURL, proxy, cachedID, mode); ok {
 			if !isCacheableStatus(data.StatusCode) {
 				b.InvalidateCookies(rawURL, proxy)
 				b.log(ctx, slog.LevelDebug, "http fast path response not cached", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode)
@@ -759,7 +842,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 					b.responses.Set(respKey, data, b.cfg.CookieTTL)
 				}
 				if len(data.Cookies) > 0 {
-					b.Cache.SetWithHostname(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, nil)
+					b.Cache.SetWithHostnameAndHints(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, data.ClientHints, b.cfg.CookieTTL, nil)
 				}
 			}
 			b.log(ctx, slog.LevelDebug, "response completed via http fast path", "mode", mode, "url", sanitizeURLForLog(rawURL), "status_code", data.StatusCode, "bytes", len(data.HTML)+len(data.Body), "cookies_count", len(data.Cookies))
@@ -773,7 +856,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 	if relayed {
 		defer b.Relays.Release(proxy)
 	}
-	data, cfDetected, err := b.runJob(ctx, mode, rawURL, proxyServer, cachedCookies)
+	data, cfDetected, err := b.runJob(ctx, mode, rawURL, proxyServer, cachedID.Cookies)
 	if err != nil {
 		if errors.Is(err, ErrCloudflareBlocked) {
 			b.InvalidateCookies(rawURL, proxy)
@@ -800,7 +883,7 @@ func (b *CFBypasser) runInBrowser(ctx context.Context, rawURL, proxy, key string
 			ip := b.getExitIP(ctx, proxy)
 			exitIP = &ip
 		}
-		b.Cache.SetWithHostname(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, b.cfg.CookieTTL, exitIP)
+		b.Cache.SetWithHostnameAndHints(dashboardDomainFromURL(rawURL), key, data.Cookies, data.UserAgent, data.ClientHints, b.cfg.CookieTTL, exitIP)
 		if b.responses != nil && (mode == "html" || mode == "fetch") {
 			b.responses.Set(respKey, data, b.cfg.CookieTTL)
 		}
@@ -817,7 +900,15 @@ func responseCacheKey(mode, rawURL, proxy string) string {
 	return md5Hex(mode + "\x00" + rawURL + "\x00" + proxy)
 }
 
-func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, cachedCookies map[string]string, cachedUA, mode string) (*BrowserData, bool) {
+// fastPathIdentity is the solved browser identity the HTTP fast path replays:
+// its cookies, User-Agent and client hints.
+type fastPathIdentity struct {
+	Cookies   map[string]string
+	UserAgent string
+	Hints     *ClientHints
+}
+
+func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, id fastPathIdentity, mode string) (*BrowserData, bool) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (!strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http")) {
 		return nil, false
@@ -865,7 +956,7 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 		return nil, false
 	}
 	chromeStyle := strings.Contains(strings.ToLower(preset), "chrome")
-	ua := strings.TrimSpace(cachedUA)
+	ua := strings.TrimSpace(id.UserAgent)
 	if ua == "" {
 		if chromeStyle {
 			ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
@@ -876,15 +967,19 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	req.Header.Set("User-Agent", ua)
 	var headerSet [][2]string
 	if chromeStyle {
-		headerSet = chromeHeaders(b.cfg.Locale)
+		var hints *ClientHints
+		if secureContext(u) {
+			hints = id.Hints
+		}
+		headerSet = chromeHeaders(b.cfg.Locale, hints)
 	} else {
 		headerSet = firefoxHeaders(b.cfg.Locale)
 	}
 	for _, h := range headerSet {
 		req.Header.Set(h[0], h[1])
 	}
-	if len(cachedCookies) > 0 {
-		req.Header.Set("Cookie", cookieHeader(cachedCookies))
+	if len(id.Cookies) > 0 {
+		req.Header.Set("Cookie", cookieHeader(id.Cookies))
 	}
 	var resp *fhttp.Response
 	finalURL := rawURL
@@ -927,8 +1022,8 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 			return nil, false
 		}
 	}
-	cookies := make(map[string]string, len(cachedCookies))
-	for k, v := range cachedCookies {
+	cookies := make(map[string]string, len(id.Cookies))
+	for k, v := range id.Cookies {
 		cookies[k] = v
 	}
 	for k, v := range parseSetCookieMap(resp.Header) {
@@ -937,7 +1032,7 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	if finalURL == "" {
 		finalURL = rawURL
 	}
-	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, UserAgent: ua, Cookies: cookies}
+	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, UserAgent: ua, ClientHints: id.Hints.clone(), Cookies: cookies}
 	if mode == "html" {
 		data.HTML = string(body)
 	} else {

@@ -7,7 +7,7 @@ import (
 
 func TestResponseCacheLRUAndClone(t *testing.T) {
 	c := NewResponseCache(time.Minute, 2, 1<<20)
-	d1 := &BrowserData{HTML: "<html>one</html>", Cookies: map[string]string{"a": "1"}, Body: []byte("one")}
+	d1 := &BrowserData{HTML: "<html>one</html>", Cookies: map[string]string{"a": "1"}, Body: []byte("one"), ClientHints: &ClientHints{Brands: "b", Mobile: "?0", Platform: `"Linux"`}}
 	d2 := &BrowserData{HTML: "<html>two</html>"}
 	d3 := &BrowserData{HTML: "<html>three</html>"}
 	c.Set("k1", d1, 0)
@@ -15,14 +15,16 @@ func TestResponseCacheLRUAndClone(t *testing.T) {
 	// Mutating caller data or returned data must not affect cache entries.
 	d1.HTML = "mutated"
 	d1.Cookies["a"] = "mutated"
+	d1.ClientHints.Brands = "mutated"
 	got := c.Get("k1")
-	if got == nil || got.HTML != "<html>one</html>" || got.Cookies["a"] != "1" {
+	if got == nil || got.HTML != "<html>one</html>" || got.Cookies["a"] != "1" || got.ClientHints.Brands != "b" {
 		t.Fatalf("cache did not preserve cloned value: %+v", got)
 	}
 	got.HTML = "changed"
 	got.Cookies["a"] = "changed"
+	got.ClientHints.Brands = "changed"
 	again := c.Get("k1")
-	if again.HTML != "<html>one</html>" || again.Cookies["a"] != "1" {
+	if again.HTML != "<html>one</html>" || again.Cookies["a"] != "1" || again.ClientHints.Brands != "b" {
 		t.Fatalf("returned value aliases cache entry: %+v", again)
 	}
 	// k2 is least recently used after Get(k1).

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -185,10 +186,13 @@ func stripMirrorHeaders(headers http.Header) http.Header {
 
 // PrepareMirrorHeaders builds the upstream header set for a mirrored request.
 func PrepareMirrorHeaders(headers http.Header, cfData *BrowserData) http.Header {
-	return prepareMirrorHeaders(headers, cfData, "en-US", "firefox-latest")
+	return prepareMirrorHeaders(headers, cfData, "en-US", true, "firefox-latest")
 }
 
-func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale string, preset ...string) http.Header {
+// prepareMirrorHeaders merges the browser's headers into a mirrored request's.
+// secure is whether the target is a secure context (secureContext): Chrome
+// sends its client hints only there.
+func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale string, secure bool, preset ...string) http.Header {
 	clean := stripMirrorHeaders(headers)
 	clean.Set("User-Agent", cfData.UserAgent)
 	clean.Del("Host")
@@ -205,7 +209,11 @@ func prepareMirrorHeaders(headers http.Header, cfData *BrowserData, locale strin
 	if len(preset) > 0 && preset[0] != "" {
 		profile = preset[0]
 	}
-	headerSet := chromeHeaders(locale)
+	var hints *ClientHints
+	if secure {
+		hints = cfData.ClientHints
+	}
+	headerSet := chromeHeaders(locale, hints)
 	if strings.HasPrefix(strings.ToLower(profile), "firefox") {
 		headerSet = firefoxHeaders(locale)
 	}
@@ -397,7 +405,8 @@ func (m *RequestMirror) MirrorRequest(ctx context.Context, input MirrorInput) (*
 			}
 			continue
 		}
-		prepared := prepareMirrorHeaders(input.Headers, cfData, m.cfg.Locale, m.preset)
+		target, _ := url.Parse(targetURL)
+		prepared := prepareMirrorHeaders(input.Headers, cfData, m.cfg.Locale, secureContext(target), m.preset)
 		var session mirrorDoer
 		if reuse {
 			session, _, err = m.getSession(input.Hostname, input.Proxy)

@@ -49,6 +49,9 @@ func responseDataSize(d *BrowserData) int64 {
 		return 0
 	}
 	size := int64(len(d.HTML) + len(d.Body) + len(d.UserAgent) + len(d.URL) + len(d.ContentType))
+	if h := d.ClientHints; h != nil {
+		size += int64(len(h.Brands) + len(h.Mobile) + len(h.Platform))
+	}
 	for k, v := range d.Cookies {
 		size += int64(len(k) + len(v) + 8)
 	}
@@ -69,6 +72,7 @@ func cloneBrowserData(d *BrowserData) *BrowserData {
 	if d.Body != nil {
 		cp.Body = append([]byte(nil), d.Body...)
 	}
+	cp.ClientHints = d.ClientHints.clone()
 	return &cp
 }
 

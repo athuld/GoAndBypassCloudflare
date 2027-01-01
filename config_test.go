@@ -1,6 +1,8 @@
 package goandbypasscloudflare
 
 import (
+	"net/url"
+	"slices"
 	"testing"
 	"time"
 )
@@ -180,7 +182,7 @@ func TestConfigEnvHelpersAndHeaderProfiles(t *testing.T) {
 	if AcceptLanguage("en-US") != "en-US,en;q=0.9" || AcceptLanguage("de-DE") != "de-DE,de;q=0.9" || AcceptLanguage("fr") != "fr" || AcceptLanguage("") != "" {
 		t.Fatalf("AcceptLanguage mismatch")
 	}
-	chrome := chromeHeaders("de-DE")
+	chrome := chromeHeaders("de-DE", nil)
 	firefox := firefoxHeaders("de-DE")
 	if len(chrome) == 0 || len(firefox) == 0 {
 		t.Fatal("empty header profile")
@@ -199,8 +201,77 @@ func TestConfigEnvHelpersAndHeaderProfiles(t *testing.T) {
 	if !hasHeader(firefox, "Sec-Fetch-Dest", "document") || !hasHeader(firefox, "Accept-Language", "de-DE,de;q=0.9") || !hasHeader(firefox, "Priority", "u=0, i") {
 		t.Fatalf("firefox headers mismatch: %v", firefox)
 	}
-	if chromeHeaders("en-US")[0][0] == firefoxHeaders("en-US")[0][0] && chromeHeaders("en-US")[0][1] == firefoxHeaders("en-US")[0][1] {
+	if chromeHeaders("en-US", nil)[0][0] == firefoxHeaders("en-US")[0][0] && chromeHeaders("en-US", nil)[0][1] == firefoxHeaders("en-US")[0][1] {
 		t.Fatal("chrome and firefox Accept headers should differ")
+	}
+}
+
+// Chrome's navigation header set: the solving browser's client hints first
+// when known, never guessed when not, and no header a browser sends only on
+// a reload (Cache-Control) or never over HTTP/2 (Connection).
+func TestBrowserHeaderSets(t *testing.T) {
+	hints := &ClientHints{
+		Brands:   `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`,
+		Mobile:   "?0",
+		Platform: `"Linux"`,
+	}
+	names := func(list [][2]string) []string {
+		out := make([]string, len(list))
+		for i, pair := range list {
+			out[i] = pair[0]
+		}
+		return out
+	}
+	want := []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform", "Upgrade-Insecure-Requests", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language", "Priority"}
+	with := chromeHeaders("en-US", hints)
+	if got := names(with); !slices.Equal(got, want) {
+		t.Fatalf("chrome headers with hints = %v, want %v", got, want)
+	}
+	if with[0][1] != hints.Brands || with[1][1] != "?0" || with[2][1] != `"Linux"` {
+		t.Fatalf("client hint values = %v", with[:3])
+	}
+	if got := names(chromeHeaders("en-US", nil)); !slices.Equal(got, want[3:]) {
+		t.Fatalf("chrome headers without hints = %v, want %v", got, want[3:])
+	}
+	if got := names(chromeHeaders("en-US", &ClientHints{Brands: hints.Brands})); !slices.Equal(got, want[3:]) {
+		t.Fatalf("incomplete hints should be left out, got %v", got)
+	}
+	for _, set := range [][][2]string{with, firefoxHeaders("en-US")} {
+		for _, pair := range set {
+			if pair[0] == "Cache-Control" || pair[0] == "Connection" {
+				t.Fatalf("unexpected %s in %v", pair[0], names(set))
+			}
+		}
+	}
+}
+
+func TestSecureContext(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://example.com/":   true,
+		"http://example.com/":    false,
+		"http://localhost:8080/": true,
+		"http://app.localhost/":  true,
+		"http://127.0.0.1:9000/": true,
+		"http://[::1]/":          true,
+		"http://10.0.0.1/":       false,
+		"http://localhost.evil/": false,
+	} {
+		u, _ := url.Parse(raw)
+		if got := secureContext(u); got != want {
+			t.Errorf("secureContext(%s) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+func TestParseClientHints(t *testing.T) {
+	got := parseClientHints(`{"sec_ch_ua":"\"Chromium\";v=\"159\", \"Not/A)Brand\";v=\"8\"","sec_ch_ua_mobile":"?0","sec_ch_ua_platform":"\"Windows\""}`)
+	if got == nil || got.Brands != `"Chromium";v="159", "Not/A)Brand";v="8"` || got.Mobile != "?0" || got.Platform != `"Windows"` {
+		t.Fatalf("parseClientHints = %+v", got)
+	}
+	for _, raw := range []string{"", "not json", `{"sec_ch_ua":"x"}`} {
+		if h := parseClientHints(raw); h != nil {
+			t.Fatalf("parseClientHints(%q) = %+v, want nil", raw, h)
+		}
 	}
 }
 

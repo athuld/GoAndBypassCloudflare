@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const Version = "3.0.12"
+const Version = "3.0.13"
 
 // Config controls the browser pool, cache, relay and mirror behaviour. Zero values
 // are not valid; start from DefaultConfig and override what you need.

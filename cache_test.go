@@ -117,8 +117,8 @@ func TestCookieCacheClientHints(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "cache.json")
 	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
 	c := NewCookieCache(file, true, time.Minute)
-	c.SetWithHostname("example.com", "with", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil, hints)
-	c.SetDetailedForHostname("example.com", "detailed", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil, nil, nil, hints)
+	c.SetWithHostnameAndHints("example.com", "with", map[string]string{"cf_clearance": "v"}, "ua", hints, time.Minute, nil)
+	c.SetDetailedForHostnameAndHints("example.com", "detailed", map[string]string{"cf_clearance": "v"}, "ua", hints, time.Minute, nil, nil, nil)
 	c.SetWithHostname("example.com", "without", map[string]string{"cf_clearance": "v"}, "ua", time.Minute, nil)
 
 	reopened := NewCookieCache(file, true, time.Minute)

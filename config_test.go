@@ -1,7 +1,7 @@
 package goandbypasscloudflare
 
 import (
-	"strings"
+	"slices"
 	"testing"
 	"time"
 )
@@ -223,16 +223,16 @@ func TestBrowserHeaderSets(t *testing.T) {
 	}
 	want := []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform", "Upgrade-Insecure-Requests", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language", "Priority"}
 	with := chromeHeaders("en-US", hints)
-	if got := names(with); strings.Join(got, ",") != strings.Join(want, ",") {
+	if got := names(with); !slices.Equal(got, want) {
 		t.Fatalf("chrome headers with hints = %v, want %v", got, want)
 	}
 	if with[0][1] != hints.Brands || with[1][1] != "?0" || with[2][1] != `"Linux"` {
 		t.Fatalf("client hint values = %v", with[:3])
 	}
-	if got := names(chromeHeaders("en-US", nil)); strings.Join(got, ",") != strings.Join(want[3:], ",") {
+	if got := names(chromeHeaders("en-US", nil)); !slices.Equal(got, want[3:]) {
 		t.Fatalf("chrome headers without hints = %v, want %v", got, want[3:])
 	}
-	if got := names(chromeHeaders("en-US", &ClientHints{Brands: hints.Brands})); strings.Join(got, ",") != strings.Join(want[3:], ",") {
+	if got := names(chromeHeaders("en-US", &ClientHints{Brands: hints.Brands})); !slices.Equal(got, want[3:]) {
 		t.Fatalf("incomplete hints should be left out, got %v", got)
 	}
 	for _, set := range [][][2]string{with, firefoxHeaders("en-US")} {

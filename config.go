@@ -157,7 +157,7 @@ func AcceptLanguage(locale string) string {
 // Sec-CH-UA headers are left out rather than guessed, since Chrome, Chromium,
 // Edge and Brave send different brands behind the same User-Agent.
 func chromeHeaders(locale string, hints *ClientHints) [][2]string {
-	var out [][2]string
+	out := make([][2]string, 0, 12)
 	if hints.valid() {
 		out = append(out,
 			[2]string{"Sec-Ch-Ua", hints.Brands},

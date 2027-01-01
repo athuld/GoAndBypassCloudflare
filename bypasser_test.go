@@ -867,13 +867,13 @@ func TestHTTPFastPathAdditionalBranches(t *testing.T) {
 	cfg.FetchMaxBytes = 1024
 	b := newUnitBypasser(t, cfg)
 	ctx := context.Background()
-	if data, ok := b.tryHTTPFastPath(ctx, "://bad", "", nil, "", nil, "fetch"); ok || data != nil {
+	if data, ok := b.tryHTTPFastPath(ctx, "://bad", "", fastPathIdentity{}, "fetch"); ok || data != nil {
 		t.Fatal("invalid URL should not use fast path")
 	}
-	if data, ok := b.tryHTTPFastPath(ctx, "ftp://example.com/file", "", nil, "", nil, "fetch"); ok || data != nil {
+	if data, ok := b.tryHTTPFastPath(ctx, "ftp://example.com/file", "", fastPathIdentity{}, "fetch"); ok || data != nil {
 		t.Fatal("non-HTTP scheme should not use fast path")
 	}
-	if data, ok := b.tryHTTPFastPath(ctx, "https://example.com/file", "ftp://bad", nil, "", nil, "fetch"); ok || data != nil {
+	if data, ok := b.tryHTTPFastPath(ctx, "https://example.com/file", "ftp://bad", fastPathIdentity{}, "fetch"); ok || data != nil {
 		t.Fatal("invalid proxy should not use fast path")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -904,16 +904,16 @@ func TestHTTPFastPathAdditionalBranches(t *testing.T) {
 	}))
 	defer srv.Close()
 	for _, path := range []string{"/server-error", "/empty", "/large"} {
-		if data, ok := b.tryHTTPFastPath(ctx, srv.URL+path, "", nil, "", nil, "fetch"); ok || data != nil {
+		if data, ok := b.tryHTTPFastPath(ctx, srv.URL+path, "", fastPathIdentity{}, "fetch"); ok || data != nil {
 			t.Fatalf("%s should be rejected: %+v", path, data)
 		}
 	}
 	// A hard-block response is never returned as successful fast-path data.
-	if data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/waf", "", nil, "", nil, "fetch"); ok || data != nil {
+	if data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/waf", "", fastPathIdentity{}, "fetch"); ok || data != nil {
 		t.Fatalf("waf fast path should be rejected: %+v", data)
 	}
 	// gzip body decompresses and default UA is supplied when cached UA is empty.
-	data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/gzip", "", nil, "", nil, "fetch")
+	data, ok := b.tryHTTPFastPath(ctx, srv.URL+"/gzip", "", fastPathIdentity{}, "fetch")
 	if !ok || data == nil || string(data.Body) != "gz" || data.UserAgent == "" {
 		t.Fatalf("gzip fast path = %+v ok=%v", data, ok)
 	}
@@ -921,18 +921,18 @@ func TestHTTPFastPathAdditionalBranches(t *testing.T) {
 	cfg2 := cfg
 	cfg2.FetchMaxBytes = 1024
 	b2 := newUnitBypasser(t, cfg2)
-	data, ok = b2.tryHTTPFastPath(ctx, srv.URL+"/notype", "", map[string]string{"cf_clearance": "v"}, "", nil, "fetch")
+	data, ok = b2.tryHTTPFastPath(ctx, srv.URL+"/notype", "", fastPathIdentity{Cookies: map[string]string{"cf_clearance": "v"}}, "fetch")
 	if !ok || data == nil || data.ContentType != "application/octet-stream" || string(data.Body) != "ok" || data.Cookies["cf_clearance"] != "v" {
 		t.Fatalf("notype fast path = %+v ok=%v", data, ok)
 	}
 	// Default HTML response succeeds and populates HTML field.
-	data, ok = b2.tryHTTPFastPath(ctx, srv.URL+"/html", "", nil, "Cached-UA", nil, "html")
+	data, ok = b2.tryHTTPFastPath(ctx, srv.URL+"/html", "", fastPathIdentity{UserAgent: "Cached-UA"}, "html")
 	if !ok || data == nil || !strings.Contains(data.HTML, "Fast") || data.UserAgent != "Cached-UA" {
 		t.Fatalf("html fast path = %+v ok=%v", data, ok)
 	}
 	// Proxy path forwards through the local upstream fake proxy.
 	up := startTestUpstream(t, "")
-	proxyData, ok := b2.tryHTTPFastPath(ctx, "http://example.com/file", up.URL(""), nil, "", nil, "fetch")
+	proxyData, ok := b2.tryHTTPFastPath(ctx, "http://example.com/file", up.URL(""), fastPathIdentity{}, "fetch")
 	if !ok || proxyData == nil || !strings.Contains(string(proxyData.Body), "echo:GET http://example.com/file") {
 		t.Fatalf("proxy fast path = %+v ok=%v", proxyData, ok)
 	}

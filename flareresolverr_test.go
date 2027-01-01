@@ -195,6 +195,34 @@ func TestFlareV1Sessions(t *testing.T) {
 	}
 }
 
+// A named session keeps the client hints its browser solve returned and hands
+// them to the next request, and a later result without hints keeps them.
+func TestFlareSessionCarriesClientHints(t *testing.T) {
+	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
+	fb := &fakeFlareBypass{}
+	fb.fn = func(_ context.Context, opts FlareRequestOptions) (*FlareRequestResult, error) {
+		res := &FlareRequestResult{URL: opts.URL, HTML: "<html>ok</html>", UserAgent: "UA"}
+		if len(fb.opts) == 1 {
+			res.ClientHints = hints
+		}
+		return res, nil
+	}
+	app, _ := newFlareTestServer(t, fb)
+	for range 3 {
+		if _, body := postV1(t, app, map[string]any{"cmd": "request.get", "session": "ch", "url": "https://example.com"}); body["status"] != "ok" {
+			t.Fatalf("session request failed: %v", body)
+		}
+	}
+	if fb.opts[0].SessionClientHints != nil {
+		t.Fatalf("fresh session has hints: %+v", fb.opts[0].SessionClientHints)
+	}
+	for i := 1; i < 3; i++ {
+		if got := fb.opts[i].SessionClientHints; got == nil || *got != *hints {
+			t.Fatalf("request %d session hints = %+v, want %+v", i, got, hints)
+		}
+	}
+}
+
 func TestFlareStoreTTLAndList(t *testing.T) {
 	st := newFlareStore()
 	sess, fresh := st.create("", "", false)

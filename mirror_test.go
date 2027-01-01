@@ -119,6 +119,22 @@ func TestPrepareMirrorHeaders(t *testing.T) {
 		t.Errorf("locale header unexpectedly has weights")
 	}
 
+	// The Chrome profile adds the solving browser's client hints, and leaves
+	// them out when the browser had none.
+	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
+	withHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA", ClientHints: hints}, "en-US", "chrome-latest")
+	for name, want := range map[string]string{"Sec-Ch-Ua": hints.Brands, "Sec-Ch-Ua-Mobile": "?0", "Sec-Ch-Ua-Platform": `"Linux"`} {
+		if v := withHints.Get(name); v != want {
+			t.Errorf("chrome mirror %s = %q, want %q", name, v, want)
+		}
+	}
+	noHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA"}, "en-US", "chrome-latest")
+	for _, name := range []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"} {
+		if _, ok := noHints[name]; ok {
+			t.Errorf("chrome mirror without hints sent %s", name)
+		}
+	}
+
 	empty := PrepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA", Cookies: map[string]string{}})
 	if v, ok := empty["Cookie"]; !ok || len(v) != 1 || v[0] != "" {
 		t.Errorf("Cookie should be explicitly empty, got %v", empty["Cookie"])

@@ -198,10 +198,7 @@ func (e *CacheEntry) clone() *CacheEntry {
 		ip := *e.ExitIP
 		cp.ExitIP = &ip
 	}
-	if e.ClientHints != nil {
-		h := *e.ClientHints
-		cp.ClientHints = &h
-	}
+	cp.ClientHints = e.ClientHints.clone()
 	if e.CookieDetails != nil {
 		cp.CookieDetails = append([]CookieInfo(nil), e.CookieDetails...)
 	}
@@ -259,8 +256,7 @@ func (c *CookieCache) setDetailed(hostname, key string, cookies map[string]strin
 	e := &CacheEntry{Key: key, Hostname: strings.ToLower(strings.TrimSpace(hostname)), Cookies: cp, UserAgent: userAgent, ExitIP: exitIP,
 		Timestamp: pyISOTime(now), ExpiresAt: pyISOTime(now.Add(ttl)), created: now, expires: now.Add(ttl)}
 	if hints.valid() {
-		h := *hints
-		e.ClientHints = &h
+		e.ClientHints = hints.clone()
 	}
 	if len(details) > 0 {
 		e.CookieDetails = append([]CookieInfo(nil), details...)

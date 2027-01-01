@@ -1,6 +1,7 @@
 package goandbypasscloudflare
 
 import (
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -240,6 +241,24 @@ func TestBrowserHeaderSets(t *testing.T) {
 			if pair[0] == "Cache-Control" || pair[0] == "Connection" {
 				t.Fatalf("unexpected %s in %v", pair[0], names(set))
 			}
+		}
+	}
+}
+
+func TestSecureContext(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://example.com/":   true,
+		"http://example.com/":    false,
+		"http://localhost:8080/": true,
+		"http://app.localhost/":  true,
+		"http://127.0.0.1:9000/": true,
+		"http://[::1]/":          true,
+		"http://10.0.0.1/":       false,
+		"http://localhost.evil/": false,
+	} {
+		u, _ := url.Parse(raw)
+		if got := secureContext(u); got != want {
+			t.Errorf("secureContext(%s) = %v, want %v", raw, got, want)
 		}
 	}
 }

@@ -151,11 +151,13 @@ func AcceptLanguage(locale string) string {
 	return locale
 }
 
-// chromeHeaders is the header set of a Chromium top-level navigation, in the
-// order Chrome sends it. hints are the solving browser's client hints; without
-// them (Camoufox, or a cache entry written before they were recorded) the
-// Sec-CH-UA headers are left out rather than guessed, since Chrome, Chromium,
-// Edge and Brave send different brands behind the same User-Agent.
+// chromeHeaders is the header set of a Chromium top-level navigation, listed
+// in Chrome's order. Callers set no HeaderOrderKey, so fhttp sends them
+// sorted by name, not in this order. hints are the solving browser's client
+// hints; without them (Camoufox, or a cache entry written before they were
+// recorded) the Sec-CH-UA headers are left out rather than guessed, since
+// Chrome, Chromium, Edge and Brave send different brands behind the same
+// User-Agent.
 func chromeHeaders(locale string, hints *ClientHints) [][2]string {
 	out := make([][2]string, 0, 12)
 	if hints.valid() {

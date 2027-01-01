@@ -81,6 +81,7 @@ func newFlareStore() *flareStore {
 func cloneFlareSession(s *flareSession) *flareSession {
 	cp := *s
 	cp.Cookies = append([]CookieInfo(nil), s.Cookies...)
+	cp.ClientHints = s.ClientHints.clone()
 	return &cp
 }
 
@@ -148,20 +149,23 @@ func (s *flareStore) get(id string, ttl time.Duration) (*flareSession, bool) {
 	return cloneFlareSession(sess), true
 }
 
-// updateCookies stores a request's cookies on the session. userAgent and
-// hints replace the session's only when set, so a result without them (a
-// Firefox solve, or a fallback backend) keeps what an earlier solve recorded.
+// updateCookies stores a request's cookies on the session. The User-Agent
+// and client hints are one browser identity: valid hints replace the
+// session's, a result without hints keeps them only while the User-Agent is
+// unchanged, and a new User-Agent without hints (a Firefox solve) drops them.
 func (s *flareStore) updateCookies(id string, cookies []CookieInfo, userAgent string, hints *ClientHints) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sess, ok := s.sessions[id]; ok {
 		sess.Cookies = append([]CookieInfo(nil), cookies...)
+		switch {
+		case hints.valid():
+			sess.ClientHints = hints.clone()
+		case userAgent != "" && userAgent != sess.UserAgent:
+			sess.ClientHints = nil
+		}
 		if userAgent != "" {
 			sess.UserAgent = userAgent
-		}
-		if hints.valid() {
-			h := *hints
-			sess.ClientHints = &h
 		}
 	}
 }

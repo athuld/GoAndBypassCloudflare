@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -48,6 +49,32 @@ func (h *ClientHints) valid() bool {
 	return h != nil && h.Brands != "" && h.Mobile != "" && h.Platform != ""
 }
 
+// clone returns a copy of h that shares no memory with it; nil stays nil.
+func (h *ClientHints) clone() *ClientHints {
+	if h == nil {
+		return nil
+	}
+	cp := *h
+	return &cp
+}
+
+// secureContext reports whether Chrome treats u as a secure context, the
+// only origins it sends client hints to: https, or a loopback host.
+func secureContext(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return true
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // clientHintsScript renders navigator.userAgentData as the three header
 // values. Its brand list is the one the browser serializes into Sec-CH-UA,
 // in the same order.
@@ -69,12 +96,12 @@ func (b *CFBypasser) clientHints(ctx context.Context, p *Page) *ClientHints {
 	}
 	raw, err := p.EvalString(ctx, clientHintsScript)
 	if err != nil {
-		b.log(ctx, slog.LevelDebug, "client hints unavailable", "error", err)
+		b.log(ctx, slog.LevelDebug, "client hints unavailable", "error", safeErrorForLog(err))
 		return nil
 	}
 	h := parseClientHints(raw)
 	if h == nil && raw != "" {
-		b.log(ctx, slog.LevelDebug, "client hints unparseable", "raw", raw)
+		b.log(ctx, slog.LevelDebug, "client hints unparseable", "raw", truncateLogValue(raw, 1024))
 	}
 	return h
 }
@@ -940,7 +967,11 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	req.Header.Set("User-Agent", ua)
 	var headerSet [][2]string
 	if chromeStyle {
-		headerSet = chromeHeaders(b.cfg.Locale, id.Hints)
+		var hints *ClientHints
+		if secureContext(u) {
+			hints = id.Hints
+		}
+		headerSet = chromeHeaders(b.cfg.Locale, hints)
 	} else {
 		headerSet = firefoxHeaders(b.cfg.Locale)
 	}
@@ -1001,7 +1032,7 @@ func (b *CFBypasser) tryHTTPFastPath(ctx context.Context, rawURL, proxy string, 
 	if finalURL == "" {
 		finalURL = rawURL
 	}
-	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, UserAgent: ua, ClientHints: id.Hints, Cookies: cookies}
+	data := &BrowserData{StatusCode: resp.StatusCode, ContentType: ct, URL: finalURL, UserAgent: ua, ClientHints: id.Hints.clone(), Cookies: cookies}
 	if mode == "html" {
 		data.HTML = string(body)
 	} else {

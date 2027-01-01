@@ -30,7 +30,7 @@ func TestHTTPFastPathChromeClientHints(t *testing.T) {
 	b := newUnitBypasser(t, cfg)
 	hints := &ClientHints{Brands: `"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"`, Mobile: "?0", Platform: `"Linux"`}
 	data, ok := b.tryHTTPFastPath(context.Background(), srv.URL, "", fastPathIdentity{Cookies: map[string]string{"cf_clearance": "v"}, UserAgent: "UA", Hints: hints}, "html")
-	if !ok || data == nil || data.ClientHints != hints {
+	if !ok || data == nil || data.ClientHints == nil || *data.ClientHints != *hints {
 		t.Fatalf("fast path = %+v ok=%v", data, ok)
 	}
 	h := <-got
@@ -275,7 +275,7 @@ func TestFlareSessionFastPathSendsClientHints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ClientHints != hints {
+	if res.ClientHints == nil || *res.ClientHints != *hints {
 		t.Fatalf("result hints = %+v, want %+v", res.ClientHints, hints)
 	}
 	h := <-got

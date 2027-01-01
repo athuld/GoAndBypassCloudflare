@@ -94,7 +94,7 @@ func TestPrepareMirrorHeaders(t *testing.T) {
 		"Accept-Language": {"fr-FR"},
 	}
 	cf := &BrowserData{UserAgent: "BrowserUA", Cookies: map[string]string{"cf_clearance": "new", "session": "s"}}
-	out := prepareMirrorHeaders(headers, cf, "en-US")
+	out := prepareMirrorHeaders(headers, cf, "en-US", true)
 	for _, gone := range []string{"X-Hostname", "X-Proxy", "X-Bypass-Cache", "X-Auth-Token", "Host"} {
 		if _, ok := out[gone]; ok {
 			t.Errorf("header %s should be stripped", gone)
@@ -122,16 +122,20 @@ func TestPrepareMirrorHeaders(t *testing.T) {
 	// The Chrome profile adds the solving browser's client hints, and leaves
 	// them out when the browser had none.
 	hints := &ClientHints{Brands: `"Chromium";v="159", "Not/A)Brand";v="8"`, Mobile: "?0", Platform: `"Linux"`}
-	withHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA", ClientHints: hints}, "en-US", "chrome-latest")
+	withHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA", ClientHints: hints}, "en-US", true, "chrome-latest")
 	for name, want := range map[string]string{"Sec-Ch-Ua": hints.Brands, "Sec-Ch-Ua-Mobile": "?0", "Sec-Ch-Ua-Platform": `"Linux"`} {
 		if v := withHints.Get(name); v != want {
 			t.Errorf("chrome mirror %s = %q, want %q", name, v, want)
 		}
 	}
-	noHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA"}, "en-US", "chrome-latest")
+	noHints := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA"}, "en-US", true, "chrome-latest")
+	insecure := prepareMirrorHeaders(nil, &BrowserData{UserAgent: "UA", ClientHints: hints}, "en-US", false, "chrome-latest")
 	for _, name := range []string{"Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"} {
 		if _, ok := noHints[name]; ok {
 			t.Errorf("chrome mirror without hints sent %s", name)
+		}
+		if _, ok := insecure[name]; ok {
+			t.Errorf("chrome mirror to an insecure origin sent %s", name)
 		}
 	}
 
